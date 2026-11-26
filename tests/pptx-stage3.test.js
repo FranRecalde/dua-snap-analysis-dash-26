@@ -92,4 +92,52 @@ describe('PowerPoint stage 3 snapshot export', () => {
     expect(content).toContain('10 Sp1');
     expect(content).not.toMatch(/Rivera|Cara|First\d+|Surname\d+/);
   });
+
+  it('respects slide inclusion options when sections are disabled', () => {
+    const pres = buildPowerPointPresentation({
+      filteredRecords: records,
+      allRecords: records,
+      distanceRecords: records,
+      rawSnapshotRecords: records,
+      classListsData,
+      options: {
+        headlines: false,
+        overview: false,
+        suggested: false,
+        distance: false,
+        groups: false,
+        movement: false
+      }
+    });
+    const content = slideText(pres);
+    expect(content).not.toContain('Headline Summary');
+    expect(content).not.toContain('Class comparison');
+    expect(content).not.toContain('Suggested actions: Top 5');
+    expect(content).not.toContain('Distance from grade 5');
+    expect(content).not.toContain('Student group gaps');
+    expect(content).not.toContain('Movement matrix');
+    expect(content).not.toContain('Class balance flags');
+  });
+
+  it('selectively includes only chosen sections in presentation', () => {
+    const pres = buildPowerPointPresentation({
+      filteredRecords: records,
+      allRecords: records,
+      distanceRecords: records,
+      rawSnapshotRecords: records,
+      options: {
+        headlines: true,
+        distance: true,
+        overview: false,
+        suggested: false,
+        groups: false
+      }
+    });
+    const content = slideText(pres);
+    expect(content).toContain('Headline Summary');
+    expect(content).toContain('Distance from grade 5');
+    expect(content).not.toContain('Class comparison');
+    expect(content).not.toContain('Suggested actions: Top 5');
+    expect(content).not.toContain('Student group gaps');
+  });
 });

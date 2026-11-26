@@ -19,6 +19,7 @@ import {
   calculateGrade4sByWeakestPaper
 } from './qlaStats.js';
 import { createStudentNameRedactor, qlaPrintTiers } from './pdfExport.js';
+import { formatDelta } from './snapshotComparison.js';
 
 // Color Palette
 const COLORS = {
@@ -150,6 +151,9 @@ export function buildPowerPointPresentation({
   allRecords = [],
   distanceRecords = filteredRecords,
   classListsData = null,
+  comparisonData = null,
+  analysisScopeLabel = '',
+  loadedDocumentsSummary = '',
   qlaPapers = null,
   qlaAssessmentTitle = '',
   qlaFilters = {},
@@ -172,6 +176,9 @@ export function buildPowerPointPresentation({
     ...allRecords,
     ...(classListsData?.allNewClassStudents || []),
     ...(classListsData?.inNewClassesNoMockResult || []),
+    ...(comparisonData?.students || []),
+    ...(comparisonData?.baselineOnly || []),
+    ...(comparisonData?.currentOnly || []),
     ...(qlaPapers || []).flatMap(paper => paper.students || [])
   ]) : value => String(value ?? '');
 
@@ -237,13 +244,17 @@ export function buildPowerPointPresentation({
     ? 'Student initials and class'
     : 'Standard class and student identifiers';
 
-  addSafeText(titleSlide, 'Snapshot dataset', 1.0, 2.78, 8.0, 0.2,
-    { fontSize: 10, bold: true, color: COLORS.textMuted });
-  addSafeText(titleSlide, redact(snapshotName), 1.0, 3.0, 8.0, 0.35,
+  addSafeText(titleSlide, analysisScopeLabel ? redact(analysisScopeLabel) : 'Snapshot dataset', 1.0, 2.75, 8.0, 0.22,
+    { fontSize: 10, bold: true, color: analysisScopeLabel ? COLORS.accentGreen : COLORS.textMuted });
+  addSafeText(titleSlide, redact(snapshotName), 1.0, 2.98, 8.0, 0.34,
     { fontSize: 16, bold: true, color: COLORS.darkGreen });
-  addSafeText(titleSlide, redact(filtersAppliedStr), 1.0, 3.47, 8.0, 0.5,
-    { fontSize: 12, color: COLORS.textDark });
-  addSafeText(titleSlide, `${ukDateToday || 'Today'} · ${privacyText}`, 1.0, 4.12, 8.0, 0.25,
+  addSafeText(titleSlide, redact(filtersAppliedStr), 1.0, 3.38, 8.0, 0.42,
+    { fontSize: 11, color: COLORS.textDark });
+  if (loadedDocumentsSummary) {
+    addSafeText(titleSlide, `Documents: ${redact(loadedDocumentsSummary)}`, 1.0, 3.82, 8.0, 0.32,
+      { fontSize: 9.5, color: COLORS.textBody });
+  }
+  addSafeText(titleSlide, `${ukDateToday || 'Today'} · ${privacyText}`, 1.0, 4.18, 8.0, 0.24,
     { fontSize: 10, color: COLORS.textMuted });
 
   // Confidential footer
@@ -322,103 +333,247 @@ export function buildPowerPointPresentation({
 
   }
 
-  const classes = calculateClassBreakdown(filteredRecords)
-    .sort((a, b) => a.className.localeCompare(b.className, undefined, { numeric: true }));
-  const comparisonParts = [
-    {
-      title: 'Class comparison: attainment',
-      headers: ['Class', 'Students', 'Average', 'Median', '5+ %', '4+ %', '7+ %'],
-      widths: [1.65, 0.9, 0.95, 0.9, 1.33, 1.33, 1.34],
-      cells: c => [c.className, String(c.students), fmt(c.averageGrade, 2), fmt(c.medianGrade), fmt(c.pct5Plus, 1, '%'), fmt(c.pct4Plus, 1, '%'), fmt(c.pct7Plus, 1, '%')]
-    },
-    {
-      title: 'Class comparison: progress and groups',
-      headers: ['Class', 'U', 'Progress', 'SEN Support %', 'Disadvantaged %', 'Attendance %'],
-      widths: [1.65, 0.65, 1.15, 1.65, 1.8, 1.5],
-      cells: c => [c.className, String(c.uCount), fmt(c.averageProgress, 2), fmt(c.pctSENSupport, 1, '%'), fmt(c.pctDisadvantaged, 1, '%'), fmt(c.averageAttendance, 1, '%')]
-    }
-  ];
-  comparisonParts.forEach(part => addPagedTable(pres, part.title, part.headers,
-    classes.map(c => part.cells(c).map(redact)), part.widths, 10));
-
-  const chartClasses = classes.filter(c => c.averageGrade !== null);
-  for (let start = 0; start < Math.max(1, chartClasses.length); start += 10) {
-    const part = chartClasses.slice(start, start + 10);
-    const slide = pres.addSlide();
-    setupSlideHeaderAndFooter(slide, 'Average grade by class',
-      chartClasses.length > 10 ? `Classes ${start + 1}–${start + part.length} of ${chartClasses.length}` : '');
-    if (part.length) {
-      slide.addChart(pres.ChartType.bar, [{
-        name: 'Average grade',
-        labels: part.map(c => redact(c.className)),
-        values: part.map(c => c.averageGrade)
-      }], {
-        x: 1.0, y: 1.35, w: 8.0, h: 3.55,
-        showLegend: false, showValue: true,
-        catAxisLabelFontSize: 9, valAxisLabelFontSize: 9,
-        valAxisMinVal: 0, valAxisMaxVal: 9,
-        chartColors: [COLORS.accentGreen],
-        showTitle: false, showBorder: false
-      });
-    } else {
-      addSafeText(slide, 'No results match the active filters.', 1, 2, 8, 0.6, { fontSize: 15 });
-    }
-  }
-
-  const actions = generateSuggestedActions(distanceRecords, {
-    classListsData, qlaPapers, rawSnapshotRecords, movementThresholds
-  }).topPriorities;
-  const actionCards = actions.flatMap((action, index) => {
-    const why = redact(action.why || '');
-    const parts = why ? Array.from({ length: Math.ceil(why.length / 220) }, (_, part) => why.slice(part * 220, (part + 1) * 220)) : [''];
-    return parts.map((part, partIndex) => ({ action, index, part: part.trim(), partIndex }));
-  });
-  if (!actionCards.length) actionCards.push({ action: null, index: 0, part: 'No suggested actions at the current thresholds.', partIndex: 0 });
-  const suggestedPerSlide = qlaPapers?.length ? 1 : 2;
-  for (let start = 0; start < actionCards.length; start += suggestedPerSlide) {
-    const slide = pres.addSlide();
-    setupSlideHeaderAndFooter(slide, 'Suggested actions: Top 5',
-      actionCards.length > suggestedPerSlide ? `Actions ${start + 1}–${Math.min(start + suggestedPerSlide, actionCards.length)} of ${actionCards.length}` : '');
-    actionCards.slice(start, start + suggestedPerSlide).forEach((card, position) => {
-      const y = 1.45 + position * 1.7;
-      if (!card.action) {
-        addSafeText(slide, card.part, 0.9, y, 8.2, 0.5, { fontSize: 14 });
-        return;
+  if (options.overview !== false && options.classComparison !== false) {
+    const classes = calculateClassBreakdown(filteredRecords)
+      .sort((a, b) => a.className.localeCompare(b.className, undefined, { numeric: true }));
+    const comparisonParts = [
+      {
+        title: 'Class comparison: attainment',
+        headers: ['Class', 'Students', 'Average', 'Median', '5+ %', '4+ %', '7+ %'],
+        widths: [1.65, 0.9, 0.95, 0.9, 1.33, 1.33, 1.34],
+        cells: c => [c.className, String(c.students), fmt(c.averageGrade, 2), fmt(c.medianGrade), fmt(c.pct5Plus, 1, '%'), fmt(c.pct4Plus, 1, '%'), fmt(c.pct7Plus, 1, '%')]
+      },
+      {
+        title: 'Class comparison: progress and groups',
+        headers: ['Class', 'U', 'Progress', 'SEN Support %', 'Disadvantaged %', 'Attendance %'],
+        widths: [1.65, 0.65, 1.15, 1.65, 1.8, 1.5],
+        cells: c => [c.className, String(c.uCount), fmt(c.averageProgress, 2), fmt(c.pctSENSupport, 1, '%'), fmt(c.pctDisadvantaged, 1, '%'), fmt(c.averageAttendance, 1, '%')]
       }
-      addSafeText(slide, `${card.index + 1}. [${card.action.source}] ${redact(card.action.title)}${card.partIndex ? ' (continued)' : ''}`,
-        0.9, y, 8.2, 0.55, { fontSize: 15, bold: true, color: COLORS.darkGreen });
-      addSafeText(slide, card.part, 1.0, y + 0.6, 8.0, 0.85, { fontSize: 12, color: COLORS.textBody, valign: 'top' });
-    });
+    ];
+    comparisonParts.forEach(part => addPagedTable(pres, part.title, part.headers,
+      classes.map(c => part.cells(c).map(redact)), part.widths, 10));
+
+    const chartClasses = classes.filter(c => c.averageGrade !== null);
+    for (let start = 0; start < Math.max(1, chartClasses.length); start += 10) {
+      const part = chartClasses.slice(start, start + 10);
+      const slide = pres.addSlide();
+      setupSlideHeaderAndFooter(slide, 'Average grade by class',
+        chartClasses.length > 10 ? `Classes ${start + 1}–${start + part.length} of ${chartClasses.length}` : '');
+      if (part.length) {
+        slide.addChart(pres.ChartType.bar, [{
+          name: 'Average grade',
+          labels: part.map(c => redact(c.className)),
+          values: part.map(c => c.averageGrade)
+        }], {
+          x: 1.0, y: 1.35, w: 8.0, h: 3.55,
+          showLegend: false, showValue: true,
+          catAxisLabelFontSize: 9, valAxisLabelFontSize: 9,
+          valAxisMinVal: 0, valAxisMaxVal: 9,
+          chartColors: [COLORS.accentGreen],
+          showTitle: false, showBorder: false
+        });
+      } else {
+        addSafeText(slide, 'No results match the active filters.', 1, 2, 8, 0.6, { fontSize: 15 });
+      }
+    }
   }
 
-  const distance = calculateDistanceBreakdownByClass(distanceRecords).classes;
-  addPagedTable(pres, 'Distance from grade 5: band counts by class',
-    ['Class', 'Sat', '5+', '1 away', '2 away', '3+ away'],
-    distance.map(c => [c.className, c.satCount, c.countAtOrAbove5, c.countOneAway, c.countTwoAway, c.countThreeOrMoreAway].map(String)),
-    [2.4, 1.2, 1.2, 1.2, 1.2, 1.2], 10, 'Student counts only');
+  // -------------------------------------------------------------
+  // SNAPSHOT COMPARISON SLIDES (when 2 snapshots loaded)
+  // -------------------------------------------------------------
+  if (comparisonData && options.comparison !== false) {
+    const compSubtitle = redact(`${comparisonData.meta?.baselineLabel || 'Baseline'} → ${comparisonData.meta?.currentLabel || 'Current'}`);
+    const m = comparisonData.cohort?.matched;
+    const t = comparisonData.cohort?.thresholds;
 
-  const farthestByClass = getFarthestFromGrade5ByClass(distanceRecords);
-  addPagedTable(pres, 'Farthest from grade 5 by class',
-    ['Class', '2+ grades away', '3+ grades away'],
-    farthestByClass.map(group => [
-      redact(group.className), String(group.students.length),
-      String(group.students.filter(student => student.gap >= 3).length)
-    ]), [3.4, 2.5, 2.5], 10, 'Student counts only');
+    if (m) {
+      const compSummarySlide = pres.addSlide();
+      setupSlideHeaderAndFooter(compSummarySlide, 'Snapshot comparison: summary', compSubtitle);
 
-  const groupCategories = new Set(['SEN Status', 'Disadvantage', 'Gender', 'EAL']);
-  const groups = calculateStudentGroupsBreakdown(filteredRecords)
-    .filter(category => groupCategories.has(category.category))
-    .flatMap(category => category.groups.map(group => ({ category: category.category, ...group })));
-  addPagedTable(pres, 'Student group gaps',
-    ['Group', 'Students', 'Grade gap', 'Progress gap', '5+ gap'],
-    groups.map(group => [
-      `${group.category}: ${group.name}`, String(group.studentsCount),
-      group.tooFew ? 'Too few to compare' : fmt(group.gradeGap),
-      group.tooFew ? 'Too few to compare' : fmt(group.progressGap, 2),
-      group.tooFew ? 'Too few to compare' : fmt(group.pct5PlusGap, 1, ' pts')
-    ]), [2.9, 0.9, 1.55, 1.55, 1.5], 10, 'Gap relative to the rest of the cohort');
+      const compCards = [
+        {
+          title: 'Matched (Sat Both)',
+          val: String(m.bothSatCount),
+          sub: `of ${comparisonData.meta?.matchedCount || 0} matched students`
+        },
+        {
+          title: 'Avg Grade Change',
+          val: m.tooFew ? 'Too few' : formatDelta(m.deltas?.averageGrade, 1),
+          sub: m.tooFew ? '<5 matched' : `${fmt(m.baseline?.averageGrade, 1)} → ${fmt(m.current?.averageGrade, 1)} pts`
+        },
+        {
+          title: '% Grade 5+ Change',
+          val: m.tooFew ? 'Too few' : formatDelta(m.deltas?.pct5Plus, 1, ' pp'),
+          sub: m.tooFew ? '<5 matched' : `${fmt(m.baseline?.pct5Plus, 1, '%')} → ${fmt(m.current?.pct5Plus, 1, '%')}`
+        },
+        {
+          title: 'Improved / Same / Declined',
+          val: `${m.improvedCount} / ${m.maintainedCount} / ${m.declinedCount}`,
+          sub: m.bothSatCount > 0 ? `${fmt(m.pctImproved, 1, '%')} improved` : 'No paired results'
+        }
+      ];
 
-  if (classListsData) {
+      compCards.forEach((card, idx) => {
+        const cardX = 0.8 + idx * 2.15;
+        compSummarySlide.addShape('rect', {
+          x: cardX, y: 1.38, w: 2.0, h: 1.85,
+          fill: { color: COLORS.cardBg },
+          line: { color: COLORS.borderGray, width: 1 }
+        });
+        addSafeText(compSummarySlide, card.title, cardX + 0.08, 1.48, 1.84, 0.36, {
+          fontSize: 9.5, bold: true, color: COLORS.textMuted, align: 'center'
+        });
+        addSafeText(compSummarySlide, card.val, cardX + 0.08, 1.92, 1.84, 0.62, {
+          fontSize: 20, bold: true, color: COLORS.darkGreen, align: 'center'
+        });
+        addSafeText(compSummarySlide, card.sub, cardX + 0.08, 2.66, 1.84, 0.42, {
+          fontSize: 8.5, color: COLORS.textMuted, align: 'center'
+        });
+      });
+
+      if (t) {
+        const crossingRows = [
+          [
+            'Newly reached 5+', String(t.newlyReached5Plus),
+            'Dropped below 5', String(t.droppedBelow5)
+          ],
+          [
+            'Newly reached 4+', String(t.newlyReached4Plus),
+            'Dropped below 4', String(t.droppedBelow4)
+          ],
+          [
+            'Newly reached 7+', String(t.newlyReached7Plus),
+            'Dropped below 7', String(t.droppedBelow7)
+          ]
+        ];
+        compSummarySlide.addTable(
+          [['Benchmark gained', 'Students', 'Benchmark lost', 'Students'], ...crossingRows],
+          {
+            x: 0.8, y: 3.42, w: 8.4, h: 1.44,
+            colW: [3.1, 1.1, 3.1, 1.1],
+            rowH: [0.36, 0.36, 0.36, 0.36],
+            margin: 0.035,
+            fontFace: FONT_BODY,
+            fontSize: 9.5,
+            color: COLORS.textDark,
+            border: { type: 'solid', color: COLORS.borderGray, pt: 0.5 },
+            fill: { color: COLORS.white },
+            autoPage: false
+          }
+        );
+      }
+    }
+
+    const compClasses = comparisonData.classes || [];
+    if (compClasses.length > 0) {
+      const classRows = compClasses.map(c => [
+        redact(c.className),
+        `${c.bothSatCount}/${c.matchedCount}`,
+        c.tooFew ? 'Too few' : fmt(c.baselineAvgGrade, 1),
+        c.tooFew ? 'Too few' : fmt(c.currentAvgGrade, 1),
+        c.tooFew ? 'Too few' : formatDelta(c.avgGradeDelta, 1),
+        c.tooFew ? 'Too few' : fmt(c.baselinePct5Plus, 1, '%'),
+        c.tooFew ? 'Too few' : fmt(c.currentPct5Plus, 1, '%'),
+        c.tooFew ? 'Too few' : formatDelta(c.pct5PlusDelta, 1, ' pp'),
+        `${c.improvedCount}/${c.maintainedCount}/${c.declinedCount}`
+      ]);
+      addPagedTable(
+        pres,
+        'Snapshot comparison: class progress',
+        ['Class', 'Sat both', 'Base avg', 'Curr avg', 'Avg Δ', 'Base 5+', 'Curr 5+', '5+ Δ', 'Up/=/Dn'],
+        classRows,
+        [1.35, 0.85, 0.8, 0.8, 0.85, 0.9, 0.9, 0.9, 1.05],
+        9,
+        compSubtitle
+      );
+    }
+
+    const compGroupRows = (comparisonData.groups || []).flatMap(cat =>
+      (cat.groups || []).map(g => [
+        `${cat.category}: ${g.name}`,
+        `${g.bothSatCount}/${g.matchedCount}`,
+        g.tooFew ? 'Too few' : fmt(g.baselineAvgGrade, 1),
+        g.tooFew ? 'Too few' : fmt(g.currentAvgGrade, 1),
+        g.tooFew ? 'Too few' : formatDelta(g.avgGradeDelta, 1),
+        g.tooFew ? 'Too few' : fmt(g.baselinePct5Plus, 1, '%'),
+        g.tooFew ? 'Too few' : fmt(g.currentPct5Plus, 1, '%'),
+        g.tooFew ? 'Too few' : formatDelta(g.pct5PlusDelta, 1, ' pp'),
+        g.tooFew ? 'Too few' : fmt(g.pctImproved, 1, '%')
+      ])
+    );
+    if (compGroupRows.length > 0) {
+      addPagedTable(
+        pres,
+        'Snapshot comparison: student groups progress',
+        ['Group', 'Sat both', 'Base avg', 'Curr avg', 'Avg Δ', 'Base 5+', 'Curr 5+', '5+ Δ', '% Up'],
+        compGroupRows,
+        [2.05, 0.78, 0.72, 0.72, 0.78, 0.82, 0.82, 0.86, 0.85],
+        9,
+        compSubtitle
+      );
+    }
+  }
+
+  if (options.suggested !== false && options.suggestedActions !== false) {
+    const actions = generateSuggestedActions(distanceRecords, {
+      classListsData, qlaPapers, rawSnapshotRecords, movementThresholds
+    }).topPriorities;
+    const actionCards = actions.flatMap((action, index) => {
+      const why = redact(action.why || '');
+      const parts = why ? Array.from({ length: Math.ceil(why.length / 220) }, (_, part) => why.slice(part * 220, (part + 1) * 220)) : [''];
+      return parts.map((part, partIndex) => ({ action, index, part: part.trim(), partIndex }));
+    });
+    if (!actionCards.length) actionCards.push({ action: null, index: 0, part: 'No suggested actions at the current thresholds.', partIndex: 0 });
+    const suggestedPerSlide = qlaPapers?.length ? 1 : 2;
+    for (let start = 0; start < actionCards.length; start += suggestedPerSlide) {
+      const slide = pres.addSlide();
+      setupSlideHeaderAndFooter(slide, 'Suggested actions: Top 5',
+        actionCards.length > suggestedPerSlide ? `Actions ${start + 1}–${Math.min(start + suggestedPerSlide, actionCards.length)} of ${actionCards.length}` : '');
+      actionCards.slice(start, start + suggestedPerSlide).forEach((card, position) => {
+        const y = 1.45 + position * 1.7;
+        if (!card.action) {
+          addSafeText(slide, card.part, 0.9, y, 8.2, 0.5, { fontSize: 14 });
+          return;
+        }
+        addSafeText(slide, `${card.index + 1}. [${card.action.source}] ${redact(card.action.title)}${card.partIndex ? ' (continued)' : ''}`,
+          0.9, y, 8.2, 0.55, { fontSize: 15, bold: true, color: COLORS.darkGreen });
+        addSafeText(slide, card.part, 1.0, y + 0.6, 8.0, 0.85, { fontSize: 12, color: COLORS.textBody, valign: 'top' });
+      });
+    }
+  }
+
+  if (options.distance !== false) {
+    const distance = calculateDistanceBreakdownByClass(distanceRecords).classes;
+    addPagedTable(pres, 'Distance from grade 5: band counts by class',
+      ['Class', 'Sat', '5+', '1 away', '2 away', '3+ away'],
+      distance.map(c => [c.className, c.satCount, c.countAtOrAbove5, c.countOneAway, c.countTwoAway, c.countThreeOrMoreAway].map(String)),
+      [2.4, 1.2, 1.2, 1.2, 1.2, 1.2], 10, 'Student counts only');
+
+    const farthestByClass = getFarthestFromGrade5ByClass(distanceRecords);
+    addPagedTable(pres, 'Farthest from grade 5 by class',
+      ['Class', '2+ grades away', '3+ grades away'],
+      farthestByClass.map(group => [
+        redact(group.className), String(group.students.length),
+        String(group.students.filter(student => student.gap >= 3).length)
+      ]), [3.4, 2.5, 2.5], 10, 'Student counts only');
+  }
+
+  if (options.groups !== false && options.studentGroups !== false) {
+    const groupCategories = new Set(['SEN Status', 'Disadvantage', 'Gender', 'EAL']);
+    const groups = calculateStudentGroupsBreakdown(filteredRecords)
+      .filter(category => groupCategories.has(category.category))
+      .flatMap(category => category.groups.map(group => ({ category: category.category, ...group })));
+    addPagedTable(pres, 'Student group gaps',
+      ['Group', 'Students', 'Grade gap', 'Progress gap', '5+ gap'],
+      groups.map(group => [
+        `${group.category}: ${group.name}`, String(group.studentsCount),
+        group.tooFew ? 'Too few to compare' : fmt(group.gradeGap),
+        group.tooFew ? 'Too few to compare' : fmt(group.progressGap, 2),
+        group.tooFew ? 'Too few to compare' : fmt(group.pct5PlusGap, 1, ' pts')
+      ]), [2.9, 0.9, 1.55, 1.55, 1.5], 10, 'Gap relative to the rest of the cohort');
+  }
+
+  if (classListsData && options.movement !== false) {
     const matrix = calculateMovementMatrix(rawSnapshotRecords, classListsData);
     const newClasses = matrix.newClasses;
     for (let firstCol = 0; firstCol < Math.max(1, newClasses.length); firstCol += 5) {
@@ -456,119 +611,130 @@ export function buildPowerPointPresentation({
     }
   }
 
-  if (qlaPapers?.length) {
+  if (qlaPapers?.length && options.qla !== false) {
     const tiers = qlaPrintTiers(qlaPapers);
     const assessment = qlaAssessmentTitle ? redact(qlaAssessmentTitle) : 'Question level analysis';
     for (const tier of tiers) {
       const tierPapers = qlaPapers.filter(paper => paper.tier === tier);
-      const priorities = generateQlaActions(tierPapers, {
-        thresholds: qlaActionThresholds,
-        isClassListsLoaded: !!classListsData
-      }).topPriorities;
-      const priorityCards = priorities.flatMap((action, index) => {
-        const why = redact(action.why || '');
-        const parts = why ? Array.from({ length: Math.ceil(why.length / 220) }, (_, part) => why.slice(part * 220, (part + 1) * 220)) : [''];
-        return parts.map((part, partIndex) => ({ action, index, part, partIndex }));
-      });
-      if (!priorityCards.length) priorityCards.push({ action: null, part: 'No QLA priorities at the current thresholds.' });
-      for (let start = 0; start < priorityCards.length; start += 2) {
-        const slide = pres.addSlide();
-        setupSlideHeaderAndFooter(slide, `QLA Top 5 priorities: ${tier}`, assessment);
-        priorityCards.slice(start, start + 2).forEach((card, position) => {
-          const y = 1.45 + position * 1.7;
-          if (!card.action) {
-            addSafeText(slide, card.part, 0.9, y, 8.2, 0.6, { fontSize: 14 });
-            return;
-          }
-          addSafeText(slide, `${card.index + 1}. ${redact(card.action.title)}${card.partIndex ? ' (continued)' : ''}`,
-            0.9, y, 8.2, 0.55, { fontSize: 14, bold: true, color: COLORS.darkGreen });
-          addSafeText(slide, card.part, 1.0, y + 0.6, 8.0, 0.85,
-            { fontSize: 12, color: COLORS.textBody, valign: 'top' });
+      if (options.qlaTop !== false) {
+        const priorities = generateQlaActions(tierPapers, {
+          thresholds: qlaActionThresholds,
+          isClassListsLoaded: !!classListsData
+        }).topPriorities;
+        const priorityCards = priorities.flatMap((action, index) => {
+          const why = redact(action.why || '');
+          const parts = why ? Array.from({ length: Math.ceil(why.length / 220) }, (_, part) => why.slice(part * 220, (part + 1) * 220)) : [''];
+          return parts.map((part, partIndex) => ({ action, index, part, partIndex }));
         });
+        if (!priorityCards.length) priorityCards.push({ action: null, part: 'No QLA priorities at the current thresholds.' });
+        for (let start = 0; start < priorityCards.length; start += 2) {
+          const slide = pres.addSlide();
+          setupSlideHeaderAndFooter(slide, `QLA Top 5 priorities: ${tier}`, assessment);
+          priorityCards.slice(start, start + 2).forEach((card, position) => {
+            const y = 1.45 + position * 1.7;
+            if (!card.action) {
+              addSafeText(slide, card.part, 0.9, y, 8.2, 0.6, { fontSize: 14 });
+              return;
+            }
+            addSafeText(slide, `${card.index + 1}. ${redact(card.action.title)}${card.partIndex ? ' (continued)' : ''}`,
+              0.9, y, 8.2, 0.55, { fontSize: 14, bold: true, color: COLORS.darkGreen });
+            addSafeText(slide, card.part, 1.0, y + 0.6, 8.0, 0.85,
+              { fontSize: 12, color: COLORS.textBody, valign: 'top' });
+          });
+        }
       }
 
-      const highlights = calculateCohortTierHighlights(tierPapers, { ...qlaFilters, tier });
-      const highlight = highlights[tier.toLowerCase()];
-      const highlightSlide = pres.addSlide();
-      setupSlideHeaderAndFooter(highlightSlide, `Strongest and weakest paper: ${tier}`, assessment);
-      for (const [label, paper, y] of [
-        ['Strongest', highlight.strongest, 1.65],
-        ['Weakest', highlight.weakest, 3.05]
-      ]) {
-        addSafeText(highlightSlide, label, 0.9, y, 8.2, 0.35,
-          { fontSize: 13, bold: true, color: COLORS.textMuted });
-        addSafeText(highlightSlide, paper ? `${paper.paper} · ${fmt(paper.avgPct, 1, '%')} average · ${paper.n} students` : 'No present students',
-          0.9, y + 0.4, 8.2, 0.65, { fontSize: 21, bold: true, color: COLORS.darkGreen });
+      const matrix = calculateClassPaperMatrix(tierPapers, { ...qlaFilters, tier });
+      if (options.qlaPapers !== false) {
+        const highlights = calculateCohortTierHighlights(tierPapers, { ...qlaFilters, tier });
+        const highlight = highlights[tier.toLowerCase()];
+        const highlightSlide = pres.addSlide();
+        setupSlideHeaderAndFooter(highlightSlide, `Strongest and weakest paper: ${tier}`, assessment);
+        for (const [label, paper, y] of [
+          ['Strongest', highlight.strongest, 1.65],
+          ['Weakest', highlight.weakest, 3.05]
+        ]) {
+          addSafeText(highlightSlide, label, 0.9, y, 8.2, 0.35,
+            { fontSize: 13, bold: true, color: COLORS.textMuted });
+          addSafeText(highlightSlide, paper ? `${paper.paper} · ${fmt(paper.avgPct, 1, '%')} average · ${paper.n} students` : 'No present students',
+            0.9, y + 0.4, 8.2, 0.65, { fontSize: 21, bold: true, color: COLORS.darkGreen });
+        }
+
+        for (let start = 0; start < Math.max(1, matrix.papers.length); start += 4) {
+          const columns = matrix.papers.slice(start, start + 4);
+          const rows = matrix.rows.map(row => [
+            row.className,
+            ...columns.map(paper => {
+              const cell = row.cells[paper.sheetName];
+              return cell?.tooFew ? 'Too few' : fmt(cell?.avgPct, 1, '%');
+            })
+          ]);
+          rows.unshift(['Cohort', ...columns.map(paper => fmt(paper.cohortAvg, 1, '%'))]);
+          addPagedTable(pres, `Class by paper: ${tier}`,
+            ['Class', ...columns.map(paper => paper.paper)], rows,
+            [2.0, ...columns.map(() => 6.4 / Math.max(1, columns.length))], 9,
+            matrix.papers.length > 4 ? `${assessment} · Papers ${start + 1}–${start + columns.length}` : assessment);
+        }
       }
 
       const questionRows = tierPapers.flatMap(paper => calculateQuestionStats(paper, {
         ...qlaQuestionFilters, className: 'ALL'
       }).questions.filter(question => question.facility !== null).map(question => ({ paper, question })));
       const orderedQuestions = [...questionRows].sort((a, b) => a.question.facility - b.question.facility);
-      const best = orderedQuestions.slice(-3).reverse();
-      const worst = orderedQuestions.slice(0, 3);
-      addPagedTable(pres, `Best 3 and worst 3 questions: ${tier}`,
-        ['Rank', 'Paper', 'Question', 'Topic', 'Facility %'],
-        [
-          ...best.map((entry, index) => [`Best ${index + 1}`, entry.paper.paper, entry.question.label, entry.question.topic, fmt(entry.question.facility, 1)]),
-          ...worst.map((entry, index) => [`Worst ${index + 1}`, entry.paper.paper, entry.question.label, entry.question.topic, fmt(entry.question.facility, 1)])
-        ], [1.1, 1.65, 2.4, 2.1, 1.15], 8, assessment);
 
-      const matrix = calculateClassPaperMatrix(tierPapers, { ...qlaFilters, tier });
-      for (let start = 0; start < Math.max(1, matrix.papers.length); start += 4) {
-        const columns = matrix.papers.slice(start, start + 4);
-        const rows = matrix.rows.map(row => [
-          row.className,
-          ...columns.map(paper => {
-            const cell = row.cells[paper.sheetName];
-            return cell?.tooFew ? 'Too few' : fmt(cell?.avgPct, 1, '%');
-          })
-        ]);
-        rows.unshift(['Cohort', ...columns.map(paper => fmt(paper.cohortAvg, 1, '%'))]);
-        addPagedTable(pres, `Class by paper: ${tier}`,
-          ['Class', ...columns.map(paper => paper.paper)], rows,
-          [2.0, ...columns.map(() => 6.4 / Math.max(1, columns.length))], 9,
-          matrix.papers.length > 4 ? `${assessment} · Papers ${start + 1}–${start + columns.length}` : assessment);
+      if (options.qlaQuestions !== false) {
+        const best = orderedQuestions.slice(-3).reverse();
+        const worst = orderedQuestions.slice(0, 3);
+        addPagedTable(pres, `Best 3 and worst 3 questions: ${tier}`,
+          ['Rank', 'Paper', 'Question', 'Topic', 'Facility %'],
+          [
+            ...best.map((entry, index) => [`Best ${index + 1}`, entry.paper.paper, entry.question.label, entry.question.topic, fmt(entry.question.facility, 1)]),
+            ...worst.map((entry, index) => [`Worst ${index + 1}`, entry.paper.paper, entry.question.label, entry.question.topic, fmt(entry.question.facility, 1)])
+          ], [1.1, 1.65, 2.4, 2.1, 1.15], 8, assessment);
+
+        const weakest = orderedQuestions.slice(0, 10);
+        const heatmaps = new Map(tierPapers.map(paper => [paper.sheetName,
+          calculateQuestionHeatmap(paper, qlaQuestionFilters)]));
+        const heatmapClasses = [...new Set([...heatmaps.values()].flatMap(heatmap => heatmap.classes.map(item => item.className)))].sort();
+        for (let start = 0; start < Math.max(1, heatmapClasses.length); start += 4) {
+          const columns = heatmapClasses.slice(start, start + 4);
+          const rows = weakest.map(({ paper, question }) => {
+            const heatmap = heatmaps.get(paper.sheetName);
+            const row = heatmap.rows.find(item => item.key === question.key);
+            return [
+              `${paper.paper}: ${question.label}`,
+              fmt(question.facility, 1, '%'),
+              ...columns.map(className => {
+                const cell = row?.cells[className];
+                return !cell || cell.tooFew ? '–' : fmt(cell.facility, 1, '%');
+              })
+            ];
+          });
+          addPagedTable(pres, `10 weakest questions heatmap: ${tier}`,
+            ['Paper / question', 'Cohort', ...columns], rows,
+            [2.5, 1.1, ...columns.map(() => 4.8 / Math.max(1, columns.length))], 8,
+            heatmapClasses.length > 4 ? `${assessment} · Classes ${start + 1}–${start + columns.length}` : assessment);
+        }
       }
 
-      const weakest = orderedQuestions.slice(0, 10);
-      const heatmaps = new Map(tierPapers.map(paper => [paper.sheetName,
-        calculateQuestionHeatmap(paper, qlaQuestionFilters)]));
-      const heatmapClasses = [...new Set([...heatmaps.values()].flatMap(heatmap => heatmap.classes.map(item => item.className)))].sort();
-      for (let start = 0; start < Math.max(1, heatmapClasses.length); start += 4) {
-        const columns = heatmapClasses.slice(start, start + 4);
-        const rows = weakest.map(({ paper, question }) => {
-          const heatmap = heatmaps.get(paper.sheetName);
-          const row = heatmap.rows.find(item => item.key === question.key);
-          return [
-            `${paper.paper}: ${question.label}`,
-            fmt(question.facility, 1, '%'),
-            ...columns.map(className => {
-              const cell = row?.cells[className];
-              return !cell || cell.tooFew ? '–' : fmt(cell.facility, 1, '%');
-            })
-          ];
-        });
-        addPagedTable(pres, `10 weakest questions heatmap: ${tier}`,
-          ['Paper / question', 'Cohort', ...columns], rows,
-          [2.5, 1.1, ...columns.map(() => 4.8 / Math.max(1, columns.length))], 8,
-          heatmapClasses.length > 4 ? `${assessment} · Classes ${start + 1}–${start + columns.length}` : assessment);
+      if (options.qlaClasses !== false) {
+        const approaches = matrix.classes.flatMap(className => calculateClassReport(tierPapers, className)
+          .beatingCohort.map(question => ({ className, ...question })))
+          .sort((a, b) => b.gap - a.gap);
+        addPagedTable(pres, `Approaches worth sharing: ${tier}`,
+          ['Class', 'Paper', 'Question', 'Gap', 'Class %', 'Cohort %'],
+          approaches.map(item => [item.className, item.paper, item.label,
+            fmt(item.gap, 1, ' pts'), fmt(item.classFacility, 1, '%'), fmt(item.cohortFacility, 1, '%')]),
+          [1.2, 1.35, 2.45, 1.15, 1.15, 1.1], 9, assessment);
       }
 
-      const approaches = matrix.classes.flatMap(className => calculateClassReport(tierPapers, className)
-        .beatingCohort.map(question => ({ className, ...question })))
-        .sort((a, b) => b.gap - a.gap);
-      addPagedTable(pres, `Approaches worth sharing: ${tier}`,
-        ['Class', 'Paper', 'Question', 'Gap', 'Class %', 'Cohort %'],
-        approaches.map(item => [item.className, item.paper, item.label,
-          fmt(item.gap, 1, ' pts'), fmt(item.classFacility, 1, '%'), fmt(item.cohortFacility, 1, '%')]),
-        [1.2, 1.35, 2.45, 1.15, 1.15, 1.1], 9, assessment);
-
-      const grade4Groups = calculateGrade4sByWeakestPaper(calculateStudentSkillProfiles(tierPapers))[tier.toLowerCase()];
-      addPagedTable(pres, `Grade 4s by weakest paper: ${tier}`,
-        ['Weakest paper', 'Grade 4 students'],
-        grade4Groups.length ? grade4Groups.map(group => [group.weakestPaper, String(group.count)]) : [['No grade 4 group', '0']],
-        [5.8, 2.6], 10, 'Student counts only');
+      if (options.qlaStudents !== false) {
+        const grade4Groups = calculateGrade4sByWeakestPaper(calculateStudentSkillProfiles(tierPapers))[tier.toLowerCase()];
+        addPagedTable(pres, `Grade 4s by weakest paper: ${tier}`,
+          ['Weakest paper', 'Grade 4 students'],
+          grade4Groups.length ? grade4Groups.map(group => [group.weakestPaper, String(group.count)]) : [['No grade 4 group', '0']],
+          [5.8, 2.6], 10, 'Student counts only');
+      }
     }
   }
 

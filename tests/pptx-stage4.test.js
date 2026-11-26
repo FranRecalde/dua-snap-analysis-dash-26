@@ -112,4 +112,25 @@ describe('PowerPoint stage 4 QLA export', () => {
       expect(y + height).toBeLessThanOrEqual(5.1);
     }
   });
+
+  it('respects selective QLA section options', () => {
+    const pres = buildPowerPointPresentation({
+      filteredRecords: records, allRecords: records, rawSnapshotRecords: records,
+      distanceRecords: records, classListsData, qlaPapers: papers,
+      options: {
+        headlines: false, overview: false, suggested: false, distance: false, groups: false, movement: false,
+        qlaTop: true,
+        qlaPapers: false,
+        qlaQuestions: false,
+        qlaClasses: false,
+        qlaStudents: false
+      }
+    });
+    const content = slideContents(pres).join('\n');
+    expect(content).toContain('QLA Top 5 priorities');
+    expect(content).not.toContain('Strongest and weakest paper');
+    expect(content).not.toContain('Best 3 and worst 3 questions');
+    expect(content).not.toContain('Approaches worth sharing');
+    expect(content).not.toContain('Grade 4s by weakest paper');
+  });
 });

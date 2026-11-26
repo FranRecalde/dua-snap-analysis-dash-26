@@ -1,5 +1,6 @@
 export const PDF_SECTIONS = [
   { key: 'overview', label: 'Overview and class comparison', id: 'section-overview' },
+  { key: 'comparison', label: 'Snapshot comparison', id: 'section-snapshot-comparison', needsComparison: true },
   { key: 'suggested', label: 'Suggested actions', id: 'print-suggested-actions' },
   { key: 'distance', label: 'Distance from grade 5', id: 'section-distance-grade-5' },
   { key: 'groups', label: 'Student groups', id: 'section-student-groups' },
@@ -13,14 +14,17 @@ export const PDF_SECTIONS = [
   { key: 'diagnostics', label: 'Diagnostics', id: 'diagnostics-panel' }
 ];
 
-export function selectedPdfSections(options, hasClassLists, hasQla = false) {
+export function selectedPdfSections(options, hasClassLists, hasQla = false, hasComparison = false) {
   return PDF_SECTIONS.filter(section =>
-    options[section.key] && (!section.needsClassLists || hasClassLists) && (!section.needsQla || hasQla)
+    options[section.key]
+    && (!section.needsClassLists || hasClassLists)
+    && (!section.needsQla || hasQla)
+    && (!section.needsComparison || hasComparison)
   );
 }
 
-export function setPdfSectionVisibility(documentRef, options, hasClassLists, hasQla = false) {
-  const selected = selectedPdfSections(options, hasClassLists, hasQla);
+export function setPdfSectionVisibility(documentRef, options, hasClassLists, hasQla = false, hasComparison = false) {
+  const selected = selectedPdfSections(options, hasClassLists, hasQla, hasComparison);
   for (const section of PDF_SECTIONS) {
     documentRef.getElementById(section.id)?.classList.toggle('pdf-export-hidden', !selected.includes(section));
   }

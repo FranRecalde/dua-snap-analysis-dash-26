@@ -5,11 +5,28 @@
  */
 
 import { parseQlaWorkbook } from './qlaParser.js';
-import { buildNameKey } from './parser.js';
+import { adaptQlaWorkbookForParser } from './qlaHeaderAdapter.js';
+import { buildNameKey, cleanText } from './parser.js';
 import * as XLSX from 'xlsx';
 
 /**
- * Matches QLA students from parsed papers to snapshot records using nameKey.
+ * Normalises a name string into sorted alpha tokens for punctuation-insensitive matching
+ * (e.g. "BATES ANDERSON, Gracie Mae" vs "Gracie Mae Bates Anderson" or "O'Connor, Liam").
+ */
+function buildTokenSetKey(rawText) {
+  const tokens = cleanText(rawText)
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort();
+  return tokens.join(' ');
+}
+
+/**
+ * Matches QLA students from parsed papers to snapshot records using nameKey
+ * (with fallbacks for "First Surname" order and punctuation/hyphen-insensitive
+ * unique token matching).
  * Attaches snapshot demographics, results, and resolves active class based on activeGrouping.
  *
  * @param {Array<Object>} papers - Array of parsed papers from parseQlaWorkbook
@@ -19,12 +36,26 @@ import * as XLSX from 'xlsx';
  */
 export function matchQlaStudents(papers, snapshotRecords = [], activeGrouping = 'current') {
   const snapshotByNameKey = new Map();
+  const snapshotByReversedNameKey = new Map();
+  const snapshotByTokenKey = new Map(); // tokenKey -> sr | 'AMBIGUOUS'
 
   if (Array.isArray(snapshotRecords)) {
     for (const sr of snapshotRecords) {
       const key = sr.nameKey || buildNameKey(sr.surname, sr.firstName);
       if (key && !snapshotByNameKey.has(key)) {
         snapshotByNameKey.set(key, sr);
+      }
+      const revKey = buildNameKey(sr.firstName, sr.surname);
+      if (revKey && !snapshotByReversedNameKey.has(revKey)) {
+        snapshotByReversedNameKey.set(revKey, sr);
+      }
+      const tokKey = buildTokenSetKey(`${sr.surname || ''} ${sr.firstName || ''}`);
+      if (tokKey) {
+        if (!snapshotByTokenKey.has(tokKey)) {
+          snapshotByTokenKey.set(tokKey, sr);
+        } else if (snapshotByTokenKey.get(tokKey) !== sr) {
+          snapshotByTokenKey.set(tokKey, 'AMBIGUOUS');
+        }
       }
     }
   }
@@ -34,15 +65,30 @@ export function matchQlaStudents(papers, snapshotRecords = [], activeGrouping = 
   const processedPapers = papers.map(paper => {
     const students = paper.students.map(student => {
       const sKey = student.nameKey || buildNameKey(student.surname, student.firstName);
-      const snapshotMatch = sKey ? snapshotByNameKey.get(sKey) : null;
+      let snapshotMatch = sKey ? snapshotByNameKey.get(sKey) : null;
+      if (!snapshotMatch && sKey) {
+        snapshotMatch = snapshotByReversedNameKey.get(sKey) || null;
+      }
+      if (!snapshotMatch) {
+        const sTok = buildTokenSetKey(student.name || `${student.surname || ''} ${student.firstName || ''}`);
+        const candidate = sTok ? snapshotByTokenKey.get(sTok) : null;
+        if (candidate && candidate !== 'AMBIGUOUS') {
+          snapshotMatch = candidate;
+        }
+      }
 
       if (snapshotMatch) {
         const currentClass = snapshotMatch.className || student.className;
         const newClass = snapshotMatch.newClassName || null;
         const activeClass = (activeGrouping === 'new' && newClass) ? newClass : currentClass;
+        const resolvedClassName =
+          (!student.className || student.className === 'Unassigned') && currentClass
+            ? currentClass
+            : student.className;
 
         return {
           ...student,
+          className: resolvedClassName,
           snapshotMatched: true,
           currentClass,
           newClass,
@@ -103,8 +149,28 @@ export function matchQlaStudents(papers, snapshotRecords = [], activeGrouping = 
 }
 
 /**
- * Processes QLA raw sheets with parseQlaWorkbook, matches students with the snapshot,
- * and compiles diagnostics statistics.
+ * Formats a clear, user-facing British English diagnostic message when a QLA workbook
+ * cannot be matched to any supported layout.
+ */
+function buildUnrecognisedQlaError(sheets, sheetReports, originalMessage) {
+  const sheetNames = (sheets || []).map(s => `"${s?.name || 'Sheet'}"`).join(', ');
+  const count = Array.isArray(sheets) ? sheets.length : 0;
+  const checkedSummary = count > 0
+    ? `Checked ${count} ${count === 1 ? 'sheet' : 'sheets'} (${sheetNames}).`
+    : 'No sheets were found in the file.';
+
+  return (
+    `This QLA file does not match a readable QLA data format. ${checkedSummary} ` +
+    `The app could not locate a matching combination of student names, question/topic headings, and numeric marks. ` +
+    `Supported layouts include standard horizontal QLA tables, multi-row topic headers, transposed matrices, and per-student vertical QLA sheets. ` +
+    `Open "What a QLA file needs" or download the example template to check the layout.` +
+    (originalMessage ? ` (Details: ${originalMessage})` : '')
+  );
+}
+
+/**
+ * Processes QLA raw sheets with flexible multi-format adaptation and parseQlaWorkbook,
+ * matches students with the snapshot, and compiles diagnostics statistics.
  *
  * @param {Array<{ name: string, rows: any[][] }>} sheets
  * @param {string} fileName
@@ -113,8 +179,31 @@ export function matchQlaStudents(papers, snapshotRecords = [], activeGrouping = 
  * @returns {Object}
  */
 export function processQlaWorkbookData(sheets, fileName = '', snapshotRecords = [], activeGrouping = 'current') {
+  // Adapt non-standard layouts (vertical per-student blocks, transposed matrices,
+  // flexible horizontal headers, multi-row topics, missing max marks) before calling parseQlaWorkbook
+  const { sheets: adaptedSheets, adaptations, sheetReports } = adaptQlaWorkbookForParser(sheets);
+
   // Pure call to existing parseQlaWorkbook without modification
-  const parsedQla = parseQlaWorkbook(sheets, fileName);
+  let parsedQla;
+  try {
+    parsedQla = parseQlaWorkbook(adaptedSheets, fileName);
+  } catch (err) {
+    throw new Error(buildUnrecognisedQlaError(sheets, sheetReports, err?.message));
+  }
+
+  const totalQuestions = (parsedQla.papers || []).reduce((sum, p) => sum + (p.questions?.length || 0), 0);
+  const totalParsedStudents = (parsedQla.papers || []).reduce((sum, p) => sum + (p.students?.length || 0), 0);
+  if (!parsedQla.papers || parsedQla.papers.length === 0 || totalQuestions === 0 || totalParsedStudents === 0) {
+    throw new Error(
+      buildUnrecognisedQlaError(
+        sheets,
+        sheetReports,
+        totalQuestions === 0
+          ? 'No question or topic columns were detected.'
+          : 'No student mark rows were detected.'
+      )
+    );
+  }
 
   const { papers, unmatchedStudents } = matchQlaStudents(
     parsedQla.papers,
@@ -126,11 +215,17 @@ export function processQlaWorkbookData(sheets, fileName = '', snapshotRecords = 
   let absentCount = 0;
   let incompleteCount = 0;
   let totalStudentEntries = 0;
+  const distinctTopics = new Set();
 
   const papersSummary = papers.map(p => {
     let pPresent = 0;
     let pAbsent = 0;
     let pIncomplete = 0;
+
+    for (const q of p.questions || []) {
+      const topicText = cleanText(q.topic);
+      if (topicText) distinctTopics.add(topicText);
+    }
 
     for (const s of p.students) {
       totalStudentEntries++;
@@ -157,6 +252,14 @@ export function processQlaWorkbookData(sheets, fileName = '', snapshotRecords = 
     };
   });
 
+  const detectedFormats = Array.from(
+    new Set(
+      (sheetReports || [])
+        .filter(r => r.formatType && r.formatType !== 'empty' && r.formatType !== 'unrecognised')
+        .map(r => r.formatType)
+    )
+  );
+
   return {
     assessmentTitle: parsedQla.assessmentTitle,
     papers,
@@ -164,11 +267,15 @@ export function processQlaWorkbookData(sheets, fileName = '', snapshotRecords = 
       assessmentTitle: parsedQla.assessmentTitle,
       papersFound: papersSummary,
       totalStudents: totalStudentEntries,
+      totalQuestions,
+      topicsDetectedCount: distinctTopics.size,
+      detectedFormats,
       present: presentCount,
       absent: absentCount,
       incomplete: incompleteCount,
       unmatchedCount: unmatchedStudents.length,
       unmatchedStudents,
+      adaptations,
       warnings: parsedQla.diagnostics?.warnings || []
     }
   };
@@ -300,13 +407,11 @@ export function createQlaTemplateSheets() {
 
   for (const cfg of paperConfigs) {
     const rows = [];
-    // Row 1: Assessment title
     rows.push([commonTitle]);
 
     const qLabels = cfg.questions || [...cfg.sectionA, ...cfg.sectionB];
     const totalMax = cfg.maxMarks.reduce((a, b) => a + b, 0);
 
-    // Row 2: Section headers / table headers
     const row2 = ['', 'Student Name', 'Class'];
     if (cfg.sectionA && cfg.sectionB) {
       row2.push('Section A');
@@ -319,19 +424,16 @@ export function createQlaTemplateSheets() {
     row2.push('TOTAL MARKS', 'PERCENTAGE');
     rows.push(row2);
 
-    // Row 3: Question labels
     const row3 = ['', '', ''];
     for (const q of qLabels) row3.push(q);
     row3.push('', '');
     rows.push(row3);
 
-    // Row 4: Marks per Q
     const row4 = ['', 'Marks per Q', ''];
     for (const m of cfg.maxMarks) row4.push(m);
     row4.push(totalMax, '');
     rows.push(row4);
 
-    // Rows 5 onwards: 8 students (7 present, 1 absent)
     let scoreIdx = 0;
     for (let sIdx = 0; sIdx < students.length; sIdx++) {
       const st = students[sIdx];
@@ -357,7 +459,6 @@ export function createQlaTemplateSheets() {
     });
   }
 
-  // Last sheet: "How to fill this in"
   sheets.push({
     name: 'How to fill this in',
     rows: [
@@ -392,4 +493,3 @@ export function generateQlaTemplateWorkbook() {
   }
   return wb;
 }
-

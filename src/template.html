@@ -200,32 +200,119 @@
           <h1>Class Snapshot Dashboard</h1>
           <p>Private, browser only class and cohort analysis for Heads of Department</p>
           <div class="header-snapshot-banner" id="header-snapshot-banner" style="display: none;">
-            <span class="header-snapshot-label">Snapshot Name:</span>
+            <span class="header-snapshot-label">Active Snapshot:</span>
             <span class="header-snapshot-name" id="header-snapshot-name"></span>
           </div>
+          <div class="header-loaded-files-strip" id="header-loaded-files-strip" style="display: none;" aria-live="polite"></div>
         </div>
       </div>
       <div class="header-academic-pill">
         <span class="academic-year-tag" id="snapshot-title-badge">Head of Department Hub</span>
+        <button type="button" class="btn-redo-header" id="btn-redo-all-header" style="display: none;" title="Clear all uploaded files and start again">
+          ↺ Start again
+        </button>
       </div>
     </header>
 
-    <!-- Top Cards Layout -->
+    <!-- Top Cards Layout (3 Visible Cards: Current data, Older data / Baseline, QLA) -->
     <div class="upload-cards-grid" id="upload-cards-grid">
-      <!-- Upload & Drop Zone -->
-      <section class="dropzone-container" id="dropzone" aria-label="Drop zone for mock snapshot spreadsheet">
-        <div class="dropzone-icon">📁</div>
-        <div class="dropzone-title">Drag and drop your mock snapshot .xlsx or .csv export here</div>
-        <div class="dropzone-sub">or browse your files to load the spreadsheet</div>
-        <input type="file" id="file-input" accept=".xlsx, .xls, .csv" style="display: none;" />
-        <div>
-          <button type="button" class="btn-upload" id="btn-browse">Choose File</button>
+      <!-- Card 1: Current Data Snapshot -->
+      <section class="dropzone-container" id="dropzone" aria-label="Upload Current data mock snapshot spreadsheet">
+        <div class="upload-card-role-tag role-current">Current data</div>
+        <div class="upload-status-pill" id="primary-loaded-status" style="display: none;">✓ Uploaded · Current data</div>
+        <div id="primary-upload-prompt">
+          <div class="dropzone-icon">📁</div>
+          <div class="dropzone-title">Current data — drag and drop your mock snapshot (.xlsx or .csv)</div>
+          <div class="dropzone-sub">Your latest snapshot with students in their current classes. Drag and drop or browse to load.</div>
+          <div>
+            <button type="button" class="btn-upload" id="btn-browse">Choose Current Data File</button>
+          </div>
         </div>
+        <div id="primary-loaded-info" class="upload-loaded-info" style="display: none;">
+          <div class="qla-assessment-badge" id="primary-snapshot-title"></div>
+          <div class="qla-papers-badge" id="primary-snapshot-meta"></div>
+          <div style="margin-top: 14px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+            <button type="button" class="btn-secondary-action" id="btn-replace-primary">Change File</button>
+            <button type="button" class="btn-secondary-action btn-redo-soft" id="btn-redo-from-primary">↺ Reset All</button>
+          </div>
+        </div>
+        <input type="file" id="file-input" accept=".xlsx, .xls, .csv" style="display: none;" />
         <div id="upload-error" style="color: var(--color-red); margin-top: 14px; font-size: 13px; display: none;"></div>
       </section>
 
-      <!-- Optional New Classes Panel -->
-      <section class="new-classes-panel" id="panel-new-classes" aria-label="Are students in new classes?">
+      <!-- Card 2: Older Data (Baseline) Snapshot for Comparison -->
+      <section class="dropzone-container comparison-dropzone disabled" id="panel-snapshot-comparison" aria-label="Upload Older data baseline snapshot for comparison">
+        <div class="upload-card-role-tag role-baseline">Older data · Baseline</div>
+        <div class="dropzone-icon">📈</div>
+        <div class="dropzone-title">Older data · Baseline (optional)</div>
+        <div class="dropzone-sub" id="comparison-sub-text">Upload an earlier mock snapshot (.xlsx or .csv). This older data is used as the baseline starting point to measure progress towards Current data.</div>
+        <div class="qla-disabled-note" id="comparison-disabled-note">Upload Current data first.</div>
+        <input type="file" id="comparison-file-input" accept=".xlsx, .xls, .csv" style="display: none;" disabled />
+        <div id="comparison-upload-btn-container" style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; align-items: center;">
+          <button type="button" class="btn-upload" id="btn-browse-comparison" disabled>Choose Older Data (Baseline)</button>
+        </div>
+        <!-- Loaded state -->
+        <div id="comparison-loaded-info" class="upload-loaded-info" style="display: none;">
+          <div class="upload-status-pill" id="comparison-loaded-status">✓ Uploaded · Older data (Baseline)</div>
+          <div class="qla-assessment-badge" id="comparison-snapshot-title"></div>
+          <div class="qla-papers-badge" id="comparison-matched-badge"></div>
+          <div style="margin-top: 14px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+            <button type="button" class="btn-primary-action" id="btn-jump-comparison-card" style="padding: 6px 14px; font-size: 12.5px;">View Comparison</button>
+            <button type="button" class="btn-secondary-action" id="btn-replace-comparison">Change File</button>
+            <button type="button" class="btn-secondary-action" id="btn-remove-comparison">Remove</button>
+          </div>
+        </div>
+        <div id="comparison-upload-error" style="color: var(--color-red); margin-top: 14px; font-size: 13px; display: none;"></div>
+      </section>
+
+      <!-- Card 3: Optional QLA Upload Panel -->
+      <section class="dropzone-container qla-dropzone disabled" id="panel-qla" aria-label="More insights with QLAs (optional)">
+        <div class="upload-card-role-tag role-qla">Question &amp; Topic Insights</div>
+        <div class="dropzone-icon">📑</div>
+        <div class="dropzone-title">More insights with QLAs (optional)</div>
+        <div class="dropzone-sub" id="qla-sub-text">Upload a question level analysis to see question, paper and skill insights.</div>
+        <div class="qla-disabled-note" id="qla-disabled-note">Upload the snapshot first.</div>
+        <input type="file" id="qla-file-input" accept=".xlsx, .csv" style="display: none;" disabled />
+        <div id="qla-upload-btn-container" style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; align-items: center;">
+          <button type="button" class="btn-upload" id="btn-browse-qla" disabled>Choose File</button>
+          <button type="button" class="btn-sample" id="btn-download-qla-template" title="Download example QLA spreadsheet (.xlsx)">Download QLA template</button>
+        </div>
+        <!-- Loaded state: assessment title, number of papers, Remove QLA button -->
+        <div id="qla-loaded-info" class="upload-loaded-info" style="display: none;">
+          <div class="upload-status-pill" id="qla-loaded-status">✓ Uploaded · QLA</div>
+          <div class="qla-assessment-badge" id="qla-assessment-title"></div>
+          <div class="qla-papers-badge" id="qla-papers-count"></div>
+          <div style="margin-top: 14px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+            <button type="button" class="btn-primary-action" id="btn-jump-qla-card" style="padding: 6px 14px; font-size: 12.5px;">Open QLA Analysis</button>
+            <button type="button" class="btn-secondary-action" id="btn-remove-qla">Remove QLA</button>
+          </div>
+        </div>
+
+        <!-- Collapsible What a QLA file needs panel -->
+        <details class="qla-guide-details" id="qla-format-guide" style="margin-top: 14px; text-align: left;">
+          <summary class="qla-guide-summary" style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 4px; background: rgba(0,0,0,0.03);">
+            <span>ℹ️ What a QLA file needs</span>
+          </summary>
+          <div class="qla-guide-content" style="margin-top: 8px; font-size: 12px; color: var(--text-muted); line-height: 1.5; background: var(--bg-body); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+            <ul style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px;">
+              <li>Automatically adapts standard horizontal QLAs, multi-row topic headers, transposed matrices, and per-student vertical QLA sheets.</li>
+              <li>One sheet per paper. Add F or H at the end of the sheet name for tiered papers.</li>
+              <li>A <strong>Student Name</strong> column in the form Surname, First Name (or First Name Surname / split columns).</li>
+              <li>A <strong>Class</strong> column (optional — missing classes are matched from Current data).</li>
+              <li>Question labels starting with Q (for example "Q5 School life") or separate Question / Topic headings. Optional: "Section A" labels above them, and AO1, AO2 or AO3 in the label.</li>
+              <li>A <strong>Marks per Q</strong> row with the maximum mark for each question (or inferred automatically if omitted).</li>
+              <li><strong>TOTAL MARKS</strong> and <strong>PERCENTAGE</strong> columns at the end. The app recalculates them.</li>
+              <li><strong>A</strong> for absent. Leave no other blanks.</li>
+              <li>Works for any subject: sheet names and question labels can be anything.</li>
+            </ul>
+          </div>
+        </details>
+
+        <div id="qla-upload-error" class="qla-format-error-box" style="display: none;" role="alert"></div>
+      </section>
+
+      <!-- Legacy Optional New Classes Panel (hidden: Current data already holds current classes) -->
+      <section class="new-classes-panel" id="panel-new-classes" aria-label="Are students in new classes?" style="display: none;" aria-hidden="true">
         <div class="new-classes-header">
           <div class="new-classes-title-group">
             <div class="new-classes-icon" aria-hidden="true">👥</div>
@@ -238,6 +325,9 @@
             <button type="button" class="btn-choice-pill active" id="btn-new-classes-no" aria-pressed="true">No</button>
             <button type="button" class="btn-choice-pill" id="btn-new-classes-yes" aria-pressed="false">Yes</button>
           </div>
+        </div>
+        <div class="upload-status-pill upload-status-inline" id="new-classes-loaded-status" style="display: none;">
+          ✓ Uploaded · <span id="new-classes-loaded-summary"></span>
         </div>
 
         <!-- Upload Section: Visible when Yes is chosen -->
@@ -262,49 +352,47 @@
           </div>
         </div>
       </section>
-
-      <!-- Optional QLA Upload Panel -->
-      <section class="dropzone-container qla-dropzone disabled" id="panel-qla" aria-label="More insights with QLAs (optional)">
-        <div class="dropzone-icon">📑</div>
-        <div class="dropzone-title">More insights with QLAs (optional)</div>
-        <div class="dropzone-sub" id="qla-sub-text">Upload a question level analysis to see question, paper and skill insights.</div>
-        <div class="qla-disabled-note" id="qla-disabled-note">Upload the snapshot first.</div>
-        <input type="file" id="qla-file-input" accept=".xlsx, .csv" style="display: none;" disabled />
-        <div id="qla-upload-btn-container" style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; align-items: center;">
-          <button type="button" class="btn-upload" id="btn-browse-qla" disabled>Choose File</button>
-          <button type="button" class="btn-sample" id="btn-download-qla-template" title="Download example QLA spreadsheet (.xlsx)">Download QLA template</button>
-        </div>
-        <!-- Loaded state: assessment title, number of papers, Remove QLA button -->
-        <div id="qla-loaded-info" style="display: none;">
-          <div class="qla-assessment-badge" id="qla-assessment-title"></div>
-          <div class="qla-papers-badge" id="qla-papers-count"></div>
-          <div style="margin-top: 14px;">
-            <button type="button" class="btn-secondary-action" id="btn-remove-qla">Remove QLA</button>
-          </div>
-        </div>
-
-        <!-- Collapsible What a QLA file needs panel -->
-        <details class="qla-guide-details" id="qla-format-guide" style="margin-top: 14px; text-align: left;">
-          <summary class="qla-guide-summary" style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 4px; background: rgba(0,0,0,0.03);">
-            <span>ℹ️ What a QLA file needs</span>
-          </summary>
-          <div class="qla-guide-content" style="margin-top: 8px; font-size: 12px; color: var(--text-muted); line-height: 1.5; background: var(--bg-body); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
-            <ul style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px;">
-              <li>One sheet per paper. Add F or H at the end of the sheet name for tiered papers.</li>
-              <li>A <strong>Student Name</strong> column in the form Surname, First Name.</li>
-              <li>A <strong>Class</strong> column.</li>
-              <li>Question labels starting with Q (for example "Q5 School life"). Optional: "Section A" labels above them, and AO1, AO2 or AO3 in the label.</li>
-              <li>A <strong>Marks per Q</strong> row with the maximum mark for each question.</li>
-              <li><strong>TOTAL MARKS</strong> and <strong>PERCENTAGE</strong> columns at the end. The app recalculates them.</li>
-              <li><strong>A</strong> for absent. Leave no other blanks.</li>
-              <li>Works for any subject: sheet names and question labels can be anything.</li>
-            </ul>
-          </div>
-        </details>
-
-        <div id="qla-upload-error" style="color: var(--color-red); margin-top: 14px; font-size: 13px; display: none;"></div>
-      </section>
     </div>
+
+    <!-- Analysis Scope & Mode Selector (directly above Data Diagnostics) -->
+    <section class="analysis-mode-bar no-print" id="analysis-mode-bar" style="display: none;" aria-label="Active analysis scope and view switcher">
+      <div class="analysis-mode-top">
+        <div class="analysis-scope-summary">
+          <div class="analysis-scope-eyebrow">
+            <span class="analysis-scope-dot" aria-hidden="true"></span>
+            <span id="analysis-scope-status-label">1 snapshot only (Current data)</span>
+          </div>
+          <div class="analysis-active-view" id="analysis-active-view-label">Single snapshot analysis (Current data)</div>
+          <div class="analysis-loaded-docs-line" id="analysis-loaded-docs-line"></div>
+        </div>
+        <div class="analysis-mode-actions">
+          <button type="button" class="btn-redo-workspace" id="btn-redo-all" title="Clear all uploaded files and upload fresh documents">
+            ↺ Redo / Upload new files
+          </button>
+        </div>
+      </div>
+
+      <div class="analysis-mode-bottom">
+        <span class="analysis-mode-picker-label">Choose view:</span>
+        <div class="analysis-mode-tabs" id="analysis-mode-tabs" role="tablist" aria-label="Choose which snapshot or comparison to analyse">
+          <button type="button" class="analysis-mode-btn active" role="tab" aria-selected="true" data-analysis-mode="all" id="btn-mode-all">
+            All loaded
+          </button>
+          <button type="button" class="analysis-mode-btn" role="tab" aria-selected="false" data-analysis-mode="snapshot1" id="btn-mode-snapshot1">
+            Current data
+          </button>
+          <button type="button" class="analysis-mode-btn" role="tab" aria-selected="false" data-analysis-mode="snapshot2" id="btn-mode-snapshot2" style="display: none;">
+            Older data (Baseline)
+          </button>
+          <button type="button" class="analysis-mode-btn" role="tab" aria-selected="false" data-analysis-mode="comparison" id="btn-mode-comparison" style="display: none;">
+            Compare Baseline → Current
+          </button>
+          <button type="button" class="analysis-mode-btn" role="tab" aria-selected="false" data-analysis-mode="qla" id="btn-mode-qla" style="display: none;">
+            QLA Analysis
+          </button>
+        </div>
+      </div>
+    </section>
 
     <!-- Diagnostics Panel -->
     <section class="diagnostic-panel-container" id="diagnostics-panel" style="display: none;" aria-label="Snapshot data diagnostics">
@@ -319,7 +407,10 @@
           </h2>
           <p id="diagnostics-file-sub">Snapshot validation and data quality summary</p>
         </div>
-        <div id="diagnostics-status-badge"></div>
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <div id="diagnostics-status-badge"></div>
+          <button type="button" class="btn-secondary-action" id="btn-toggle-diagnostics">Hide diagnostics</button>
+        </div>
       </div>
       <div id="diagnostics-content"></div>
     </section>
@@ -354,6 +445,14 @@
           </div>
 
           <div class="print-cover-meta-card">
+            <div class="print-cover-meta-row">
+              <span class="print-meta-label">Analysis scope:</span>
+              <span class="print-meta-value" id="print-cover-scope">Single snapshot</span>
+            </div>
+            <div class="print-cover-meta-row">
+              <span class="print-meta-label">Loaded documents:</span>
+              <span class="print-meta-value" id="print-cover-documents">--</span>
+            </div>
             <div class="print-cover-meta-row">
               <span class="print-meta-label">Filters applied:</span>
               <span class="print-meta-value" id="print-cover-filters"></span>
@@ -405,6 +504,9 @@
           </button>
           <button type="button" class="btn-secondary-action" id="btn-open-settings" title="Settings">
             ⚙️ Settings
+          </button>
+          <button type="button" class="btn-secondary-action btn-redo-soft" id="btn-redo-toolbar" title="Clear all uploaded files and upload new ones">
+            ↺ Start again
           </button>
           <button type="button" class="btn-secondary-action btn-logout-action" id="btn-logout" title="Log out">
             🔒 Log out
@@ -480,8 +582,38 @@
         <p style="font-size: 14px; color: var(--text-muted); max-width: 480px; margin: 0 auto; line-height: 1.5;">Select or drag and drop a mock exam spreadsheet above to analyse class and cohort performance.</p>
       </section>
 
+      <!-- Card Deck Controls Bar -->
+      <section class="deck-controls-bar no-print" id="deck-controls-bar" style="display: none;" aria-label="Analysis card deck controls">
+        <div class="deck-controls-top">
+          <div class="deck-status-group">
+            <span class="deck-position-label" id="deck-position-label">Card 1 of 3</span>
+            <span class="deck-status-sep" aria-hidden="true">·</span>
+            <span class="deck-active-source-label" id="deck-active-source-label">Single snapshot</span>
+          </div>
+          <div class="deck-nav-actions">
+            <button type="button" class="btn-deck-nav" id="btn-deck-prev" title="Bring previous card from the back of the deck">
+              ← Previous
+            </button>
+            <button type="button" class="btn-deck-nav btn-deck-nav-primary" id="btn-deck-next" title="Send current card to the back of the deck and reveal next card">
+              Send to back · Next →
+            </button>
+            <button type="button" class="btn-deck-layout" id="btn-deck-layout-toggle" aria-pressed="false" title="Switch between clickable Card Deck and vertical scroll list">
+              Show all vertically
+            </button>
+          </div>
+        </div>
+        <div class="deck-card-selector-row" id="deck-card-pills" role="tablist" aria-label="Jump directly to an analysis card"></div>
+      </section>
+
+      <!-- Card Deck Stage wrapping all main analysis cards -->
+      <div class="dashboard-deck-stage deck-mode-active" id="dashboard-deck-stage">
+
       <!-- SECTION 1: Overview and Class Comparison -->
-      <section id="section-overview" class="section-block" style="display: none;" aria-label="Overview and class comparison">
+      <section id="section-overview" class="section-block deck-card" data-deck-key="overview" style="display: none;" aria-label="Overview and class comparison">
+        <div class="section-source-banner" data-source-banner="overview">
+          <span class="section-source-text" id="source-banner-overview">Based on 1 file</span>
+          <button type="button" class="btn-card-flip-inline no-print" data-deck-advance="true" title="Send this card to the back of the deck">Next card →</button>
+        </div>
         
         <!-- Section Header with Rank Classes Control -->
         <div class="overview-section-header">
@@ -696,6 +828,211 @@
 
       </section>
 
+      <!-- SNAPSHOT COMPARISON SECTION -->
+      <section id="section-snapshot-comparison" class="section-block deck-card" data-deck-key="comparison" style="display: none;" aria-label="Snapshot comparison">
+        <div class="section-source-banner section-source-comparison" data-source-banner="comparison">
+          <span class="section-source-text" id="source-banner-comparison">Comparing 2 snapshots</span>
+          <button type="button" class="btn-card-flip-inline no-print" data-deck-advance="true" title="Send this card to the back of the deck">Next card →</button>
+        </div>
+        <div class="overview-section-header comparison-section-header">
+          <div class="overview-title-group">
+            <h2>
+              <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" style="color: var(--brand-green);">
+                <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"></polyline>
+                <polyline points="16 7 22 7 22 13"></polyline>
+              </svg>
+              Snapshot comparison
+            </h2>
+            <p id="comparison-section-subtitle">Progress between two points in time for matched students across cohort, classes and groups</p>
+          </div>
+
+          <div class="comparison-direction-bar">
+            <div class="comparison-endpoint-pill comparison-endpoint-baseline" title="Earlier baseline snapshot">
+              <span class="comparison-endpoint-role">Baseline</span>
+              <span class="comparison-endpoint-name" id="comparison-baseline-label">--</span>
+            </div>
+            <span class="comparison-arrow" aria-hidden="true">→</span>
+            <div class="comparison-endpoint-pill comparison-endpoint-current" title="Later current snapshot">
+              <span class="comparison-endpoint-role">Current</span>
+              <span class="comparison-endpoint-name" id="comparison-current-label">--</span>
+            </div>
+            <button type="button" class="btn-secondary-action" id="btn-swap-comparison-order" title="Swap baseline and current snapshots">
+              ⇄ Swap order
+            </button>
+          </div>
+        </div>
+
+        <!-- Matched Cohort Notice -->
+        <div class="comparison-meta-strip" id="comparison-meta-strip"></div>
+
+        <!-- Headline Comparison KPI Cards -->
+        <div class="overview-headline-grid comparison-headline-grid" id="comparison-headline-cards">
+          <!-- Rendered dynamically -->
+        </div>
+
+        <!-- Visual Distribution & Benchmark Crossings -->
+        <div class="charts-grid comparison-charts-grid">
+          <div class="chart-card">
+            <div class="chart-card-header">
+              <div>
+                <div class="chart-card-title">Grade Change Distribution (Matched Students)</div>
+                <div class="chart-card-sub">Shift in GCSE grade points from baseline to current snapshot (students who sat both)</div>
+              </div>
+            </div>
+            <div class="comparison-dist-bars" id="comparison-change-dist-bars"></div>
+          </div>
+
+          <div class="chart-card">
+            <div class="chart-card-header">
+              <div>
+                <div class="chart-card-title">Benchmark Crossings &amp; Momentum</div>
+                <div class="chart-card-sub">Matched students crossing key GCSE thresholds between snapshots</div>
+              </div>
+            </div>
+            <div class="comparison-thresholds-grid" id="comparison-thresholds-grid"></div>
+          </div>
+        </div>
+
+        <!-- Class-by-Class Progress Comparison Table -->
+        <div class="table-card-wrapper">
+          <div class="table-header-bar">
+            <div class="table-header-title">Class Progress Comparison</div>
+            <div class="table-header-legend">
+              <span style="color: var(--text-muted); font-size: 11.5px;">Grouped by current class · Averages and deltas shown for groups of 5+ matched students</span>
+            </div>
+          </div>
+          <div class="table-responsive">
+            <table class="comparison-table" id="snapshot-comparison-class-table">
+              <thead>
+                <tr id="comparison-class-head-row">
+                  <th data-comp-sort="className">Class <span class="sort-indicator">↕</span></th>
+                  <th data-comp-sort="bothSatCount">Matched (Sat both) <span class="sort-indicator">↕</span></th>
+                  <th data-comp-sort="baselineAvgGrade">Baseline Avg <span class="sort-indicator">↕</span></th>
+                  <th data-comp-sort="currentAvgGrade">Current Avg <span class="sort-indicator">↕</span></th>
+                  <th data-comp-sort="avgGradeDelta">Avg Change <span class="sort-indicator">↕</span></th>
+                  <th data-comp-sort="baselinePct5Plus">Baseline % 5+ <span class="sort-indicator">↕</span></th>
+                  <th data-comp-sort="currentPct5Plus">Current % 5+ <span class="sort-indicator">↕</span></th>
+                  <th data-comp-sort="pct5PlusDelta">% 5+ Change <span class="sort-indicator">↕</span></th>
+                  <th data-comp-sort="pctImproved">Improved / Same / Declined <span class="sort-indicator">↕</span></th>
+                  <th data-comp-sort="avgProgressDelta">Progress Change <span class="sort-indicator">↕</span></th>
+                </tr>
+              </thead>
+              <tbody id="comparison-class-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Student Groups Progress Comparison Table -->
+        <div class="table-card-wrapper" style="margin-top: 22px;">
+          <div class="table-header-bar">
+            <div class="table-header-title">Student Groups Progress Comparison</div>
+            <div class="table-header-legend">
+              <span style="color: var(--text-muted); font-size: 11.5px;">Matched cohort progress by demographic group (minimum 5 students for averages)</span>
+            </div>
+          </div>
+          <div class="table-responsive">
+            <table class="comparison-table" id="snapshot-comparison-groups-table">
+              <thead>
+                <tr>
+                  <th>Group</th>
+                  <th>Matched (Sat both)</th>
+                  <th>Baseline Avg</th>
+                  <th>Current Avg</th>
+                  <th>Avg Change</th>
+                  <th>Baseline % 5+</th>
+                  <th>Current % 5+</th>
+                  <th>% 5+ Change</th>
+                  <th>% Improved</th>
+                </tr>
+              </thead>
+              <tbody id="comparison-groups-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Individual Student Progress Table -->
+        <div class="table-card-wrapper" style="margin-top: 22px;">
+          <div class="table-header-bar comparison-students-header-bar">
+            <div class="table-header-title">
+              Individual Student Progress
+              <span class="comparison-count-pill" id="comparison-students-count-badge">0 students</span>
+            </div>
+            <div class="comparison-filters-bar">
+              <label class="comparison-filter-item">
+                <span>Class</span>
+                <select id="comp-filter-class" class="filter-select" aria-label="Filter comparison by class">
+                  <option value="ALL">All classes</option>
+                </select>
+              </label>
+              <label class="comparison-filter-item">
+                <span>Movement</span>
+                <select id="comp-filter-movement" class="filter-select" aria-label="Filter comparison by movement">
+                  <option value="ALL">All matched</option>
+                  <option value="improved">Improved (+)</option>
+                  <option value="maintained">Maintained (0)</option>
+                  <option value="declined">Declined (−)</option>
+                  <option value="crossed_5_up">Reached Grade 5+</option>
+                  <option value="crossed_5_down">Dropped below Grade 5</option>
+                  <option value="class_changed">Changed class</option>
+                  <option value="incomplete">Absent in one or both</option>
+                </select>
+              </label>
+              <label class="comparison-filter-item">
+                <span>SEN</span>
+                <select id="comp-filter-sen" class="filter-select" aria-label="Filter comparison by SEN">
+                  <option value="ALL">All</option>
+                  <option value="ALL_SEN">All SEN</option>
+                  <option value="SEN Support">SEN Support</option>
+                  <option value="EHCP">EHCP</option>
+                  <option value="No SEN">No SEN</option>
+                </select>
+              </label>
+              <label class="comparison-filter-item">
+                <span>Disadvantaged</span>
+                <select id="comp-filter-disadvantaged" class="filter-select" aria-label="Filter comparison by disadvantaged">
+                  <option value="ALL">All</option>
+                  <option value="Yes">Disadvantaged</option>
+                  <option value="No">Not disadvantaged</option>
+                </select>
+              </label>
+              <label class="comparison-filter-item">
+                <span>Sort</span>
+                <select id="comp-sort-students" class="filter-select" aria-label="Sort comparison students">
+                  <option value="gain-desc">Biggest gain first</option>
+                  <option value="drop-desc">Biggest drop first</option>
+                  <option value="current-desc">Highest current grade</option>
+                  <option value="class-asc">Class, then surname</option>
+                  <option value="surname-asc">Surname A–Z</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="table-responsive comparison-students-scroll">
+            <table class="comparison-table" id="snapshot-comparison-students-table">
+              <thead>
+                <tr>
+                  <th>Student</th>
+                  <th>Baseline Class</th>
+                  <th>Current Class</th>
+                  <th>Baseline Grade</th>
+                  <th>Current Grade</th>
+                  <th>Grade Change</th>
+                  <th>Progress Shift</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody id="comparison-students-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Unmatched Students Accordion -->
+        <details class="comparison-unmatched-details" id="comparison-unmatched-details" style="display: none;">
+          <summary id="comparison-unmatched-summary">Unmatched students (present in only one snapshot)</summary>
+          <div class="comparison-unmatched-grid" id="comparison-unmatched-body"></div>
+        </details>
+      </section>
+
       <section id="print-suggested-actions" class="print-only section-block" aria-label="Suggested actions">
         <h2>Suggested actions</h2>
         <div id="print-suggested-top"></div>
@@ -703,7 +1040,11 @@
       </section>
 
       <!-- SECTION 2: Distance from grade 5 -->
-      <section id="section-distance-grade-5" class="section-block" style="display: none;" aria-label="Distance from grade 5">
+      <section id="section-distance-grade-5" class="section-block deck-card" data-deck-key="distance" style="display: none;" aria-label="Distance from grade 5">
+        <div class="section-source-banner" data-source-banner="distance">
+          <span class="section-source-text" id="source-banner-distance">Based on 1 file</span>
+          <button type="button" class="btn-card-flip-inline no-print" data-deck-advance="true" title="Send this card to the back of the deck">Next card →</button>
+        </div>
 
         <!-- Section Header -->
         <div class="distance-section-header">
@@ -812,14 +1153,14 @@
           <div class="table-responsive">
             <table class="comparison-table" id="table-distance-by-class">
               <thead>
-                <tr>
-                  <th style="text-align: left;">Class</th>
-                  <th>Sat</th>
-                  <th>At or above 5</th>
-                  <th>One grade away (grade 4)</th>
-                  <th>Two grades away (grade 3)</th>
-                  <th>Three or more away</th>
-                  <th>Avg gap (below 5)</th>
+                <tr id="distance-by-class-head-row">
+                  <th style="text-align: left;" data-sort-key="className" class="sortable-col" title="Click to sort by class">Class <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="satCount" class="sortable-col" title="Click to sort by sat students">Sat <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="pctAtOrAbove5" class="sortable-col" title="Click to sort by % at or above 5">At or above 5 <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="pctOneAway" class="sortable-col" title="Click to sort by % one grade away">One grade away (grade 4) <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="pctTwoAway" class="sortable-col" title="Click to sort by % two grades away">Two grades away (grade 3) <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="pctThreeOrMoreAway" class="sortable-col" title="Click to sort by % three or more away">Three or more away <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="averageGapBelow5" class="sortable-col" title="Click to sort by average gap below 5">Avg gap (below 5) <span class="sort-indicator">↕</span></th>
                 </tr>
               </thead>
               <tbody id="tbody-distance-by-class">
@@ -840,7 +1181,7 @@
                 Farthest from grade 5
               </div>
               <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
-                Student list sorted by gap to Grade 5, largest gap first (U = gap 5, grade 1 = gap 4, grade 2 = gap 3).
+                Click any column heading to sort highest ↔ lowest (default: largest gap first; U = gap 5, grade 1 = gap 4, grade 2 = gap 3).
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
@@ -852,15 +1193,15 @@
           <div class="table-responsive" id="farthest-cohort-table">
             <table class="comparison-table student-detail-table" id="table-farthest">
               <thead>
-                <tr>
-                  <th style="text-align: left;">Name</th>
-                  <th style="text-align: left;">Class</th>
-                  <th>Result</th>
-                  <th>Estimate</th>
-                  <th>Gap</th>
-                  <th>SEN</th>
-                  <th>Disadvantaged</th>
-                  <th>Attendance</th>
+                <tr id="farthest-head-row">
+                  <th style="text-align: left;" data-sort-key="name" class="sortable-col" title="Click to sort by student name">Student <span class="sort-indicator">↕</span></th>
+                  <th style="text-align: left;" data-sort-key="className" class="sortable-col" title="Click to sort by class">Class <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="points" class="sortable-col" title="Click to sort by grade result (highest ↔ lowest)">Result <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="estimate" class="sortable-col" title="Click to sort by estimate (highest ↔ lowest)">Estimate <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="gap" class="sortable-col" title="Click to sort by gap to grade 5 (highest ↔ lowest)">Gap <span class="sort-indicator">↓</span></th>
+                  <th data-sort-key="sen" class="sortable-col" title="Click to sort by SEN status">SEN <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="disadvantaged" class="sortable-col" title="Click to sort by disadvantaged status">Disadvantaged <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="attendance" class="sortable-col" title="Click to sort by attendance % (highest ↔ lowest)">Attendance <span class="sort-indicator">↕</span></th>
                 </tr>
               </thead>
               <tbody id="tbody-farthest">
@@ -916,16 +1257,16 @@
           <div class="table-responsive">
             <table class="comparison-table student-detail-table" id="table-estimate-shortfall">
               <thead>
-                <tr>
-                  <th style="text-align: left;">Name</th>
-                  <th style="text-align: left;">Class</th>
-                  <th>Result</th>
-                  <th>Estimate</th>
-                  <th>Shortfall</th>
-                  <th>Gap to 5</th>
-                  <th>SEN</th>
-                  <th>Disadvantaged</th>
-                  <th>Attendance</th>
+                <tr id="shortfall-head-row">
+                  <th style="text-align: left;" data-sort-key="name" class="sortable-col" title="Click to sort by student name">Student <span class="sort-indicator">↕</span></th>
+                  <th style="text-align: left;" data-sort-key="className" class="sortable-col" title="Click to sort by class">Class <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="points" class="sortable-col" title="Click to sort by grade result">Result <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="estimate" class="sortable-col" title="Click to sort by estimate">Estimate <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="shortfall" class="sortable-col" title="Click to sort by shortfall">Shortfall <span class="sort-indicator">↓</span></th>
+                  <th data-sort-key="gap" class="sortable-col" title="Click to sort by gap to 5">Gap to 5 <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="sen" class="sortable-col" title="Click to sort by SEN">SEN <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="disadvantaged" class="sortable-col" title="Click to sort by disadvantaged">Disadvantaged <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="attendance" class="sortable-col" title="Click to sort by attendance">Attendance <span class="sort-indicator">↕</span></th>
                 </tr>
               </thead>
               <tbody id="tbody-estimate-shortfall">
@@ -938,7 +1279,11 @@
       </section>
 
       <!-- SECTION 3: Student groups -->
-      <section id="section-student-groups" class="section-block" style="display: none;" aria-label="Student groups">
+      <section id="section-student-groups" class="section-block deck-card" data-deck-key="groups" style="display: none;" aria-label="Student groups">
+        <div class="section-source-banner" data-source-banner="groups">
+          <span class="section-source-text" id="source-banner-groups">Based on 1 file</span>
+          <button type="button" class="btn-card-flip-inline no-print" data-deck-advance="true" title="Send this card to the back of the deck">Next card →</button>
+        </div>
 
         <!-- Section Header -->
         <div class="distance-section-header">
@@ -969,22 +1314,25 @@
                 Cohort Breakdown by Group
               </div>
               <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
-                Performance across demographic and prior attainment groups, compared with the rest of the cohort.
+                Performance across demographic and prior attainment groups, compared with the rest of the cohort. Click any column heading (Students, Average Grade, % 5+, etc.) to sort highest ↔ lowest.
               </div>
             </div>
-            <div id="cohort-groups-count-badge" class="table-count-tag">Cohort Summary</div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <button type="button" id="btn-reset-cohort-groups-sort" class="btn-secondary-action no-print" style="display: none; padding: 4px 10px; font-size: 12px;">Group by category</button>
+              <div id="cohort-groups-count-badge" class="table-count-tag">Cohort Summary</div>
+            </div>
           </div>
 
           <div class="table-responsive">
             <table class="comparison-table" id="table-cohort-student-groups">
               <thead>
-                <tr>
-                  <th style="text-align: left;">Group</th>
-                  <th>Students</th>
-                  <th>Average Grade</th>
-                  <th>% 5+ (Strong Pass)</th>
-                  <th>Average Progress (with n)</th>
-                  <th>Gap vs Rest of Cohort</th>
+                <tr id="cohort-groups-head-row">
+                  <th style="text-align: left;" data-sort-key="name" class="sortable-col" title="Click to sort by group name">Group <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="studentsCount" class="sortable-col" title="Click to sort by student count (highest ↔ lowest)">Students <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="averageGrade" class="sortable-col" title="Click to sort by average grade (highest ↔ lowest)">Average Grade <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="pct5Plus" class="sortable-col" title="Click to sort by % 5+ strong pass (highest ↔ lowest)">% 5+ (Strong Pass) <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="averageProgress" class="sortable-col" title="Click to sort by average progress (highest ↔ lowest)">Average Progress (with n) <span class="sort-indicator">↕</span></th>
+                  <th data-sort-key="gradeGap" class="sortable-col" title="Click to sort by gap vs rest of cohort (highest ↔ lowest)">Gap vs Rest of Cohort <span class="sort-indicator">↕</span></th>
                 </tr>
               </thead>
               <tbody id="tbody-cohort-student-groups">
@@ -1052,7 +1400,11 @@
       </section>
 
       <!-- SECTION: Movement and class balance -->
-      <section id="section-movement-balance" class="section-block" style="display: none;" aria-label="Movement and class balance">
+      <section id="section-movement-balance" class="section-block deck-card" data-deck-key="movement" style="display: none;" aria-label="Movement and class balance">
+        <div class="section-source-banner" data-source-banner="movement">
+          <span class="section-source-text" id="source-banner-movement">Current data + Year 11 Class Lists</span>
+          <button type="button" class="btn-card-flip-inline no-print" data-deck-advance="true" title="Send this card to the back of the deck">Next card →</button>
+        </div>
         <div class="overview-section-header" style="margin-bottom: 16px;">
           <div class="overview-title-group">
             <h2 style="font-size: 19px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 8px;">
@@ -1159,7 +1511,11 @@
       </section>
 
       <!-- SECTION 4: More insights with QLAs (optional) -->
-      <section id="section-qla-insights" class="section-block" style="display: none;" aria-label="More insights with QLAs">
+      <section id="section-qla-insights" class="section-block deck-card" data-deck-key="qla" style="display: none;" aria-label="More insights with QLAs">
+        <div class="section-source-banner section-source-qla" data-source-banner="qla">
+          <span class="section-source-text" id="source-banner-qla">QLA + Snapshot</span>
+          <button type="button" class="btn-card-flip-inline no-print" data-deck-advance="true" title="Send this card to the back of the deck">Next card →</button>
+        </div>
         <!-- Section Header -->
         <div class="qla-section-header">
           <div class="qla-title-group">
@@ -1173,9 +1529,12 @@
               </svg>
               More insights with QLAs
             </h2>
-            <p>Question level analysis insights across papers, questions, classes, and individual students</p>
+            <p>Question and topic level analysis across papers, topics studied, classes, and individual students</p>
           </div>
         </div>
+
+        <!-- Auto-detected Format & Topics Summary Banner -->
+        <div id="qla-format-summary-banner" class="qla-format-summary-banner" style="display: none;"></div>
 
         <!-- 5 Tabs Bar -->
         <div class="qla-tabs-bar" role="tablist" aria-label="QLA Insights Tabs">
@@ -1257,6 +1616,30 @@
 
             <!-- Paper Cards Grid -->
             <div class="qla-paper-cards-grid" id="qla-paper-cards-grid" style="margin-top: 20px;"></div>
+
+            <!-- Prominent Topics Studied Overview Card -->
+            <div class="table-card-wrapper" id="qla-topics-overview-card" style="margin-top: 24px; display: none;">
+              <div class="table-header-bar">
+                <div>
+                  <div class="table-header-title">
+                    <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" style="color: var(--brand-green);">
+                      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                    Topics Studied &amp; Performance Overview
+                  </div>
+                  <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+                    Topics automatically extracted from your QLA headings. Weakest topics are listed first — click column headings to sort.
+                  </div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <span class="table-count-tag" id="qla-topics-overview-badge">0 topics</span>
+                  <button type="button" class="btn-secondary-action no-print" id="btn-qla-open-questions-tab" style="padding: 4px 10px; font-size: 12px;">Inspect all questions →</button>
+                </div>
+              </div>
+              <div class="table-responsive">
+                <table class="data-table" id="qla-topics-overview-table"></table>
+              </div>
+            </div>
 
             <!-- Class by Paper Comparison Table -->
             <div class="table-card-wrapper" id="qla-class-table-wrapper" style="margin-top: 24px;">
@@ -1719,6 +2102,18 @@
         </div>
       </section>
 
+      <!-- Peeking next card stack handle (clicking sends front card to back) -->
+      <button type="button" class="deck-peek-stack no-print" id="deck-peek-next" style="display: none;" aria-label="Send current card to back and open next card">
+        <span class="deck-peek-layer deck-peek-layer-2" aria-hidden="true"></span>
+        <span class="deck-peek-layer deck-peek-layer-1">
+          <span class="deck-peek-meta">Next card in deck</span>
+          <strong class="deck-peek-title" id="deck-peek-next-title">--</strong>
+          <span class="deck-peek-cta">Click to send current card to back →</span>
+        </span>
+      </button>
+
+      </div>
+
       <section id="print-qla-top" class="print-only print-qla-section section-block"></section>
       <section id="print-qla-papers" class="print-only print-qla-section section-block"></section>
       <section id="print-qla-questions" class="print-only print-qla-section section-block"></section>
@@ -1736,9 +2131,10 @@
           <button type="button" class="modal-close-btn" id="btn-close-export-modal" aria-label="Close dialog">&times;</button>
         </div>
         <div class="modal-body" style="max-height: 75vh; overflow-y: auto; padding-right: 8px;">
-          <p style="font-size: 13.5px; color: var(--text-secondary); margin-bottom: 14px;">
+          <p style="font-size: 13.5px; color: var(--text-secondary); margin-bottom: 10px;">
             Choose what to include, then save as PDF in the print window.
           </p>
+          <div class="export-scope-note" id="pdf-export-scope-note" style="display: none;"></div>
 
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
             <span style="font-weight: 700; font-size: 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em;">Sections to Include</span>
@@ -1752,6 +2148,10 @@
             <label class="pdf-checkbox-label">
               <input type="checkbox" id="pdf-opt-overview" checked />
               <span>Overview and class comparison</span>
+            </label>
+            <label class="pdf-checkbox-label" id="pdf-comparison-option" style="display: none;">
+              <input type="checkbox" id="pdf-opt-comparison" checked />
+              <span>Snapshot comparison (2 snapshots)</span>
             </label>
             <label class="pdf-checkbox-label">
               <input type="checkbox" id="pdf-opt-suggested" checked />
@@ -1802,7 +2202,7 @@
             <div style="font-size: 12px; color: var(--text-muted); margin-top: 6px;">Movement and class balance prints in landscape to fit the matrix.</div>
           </div>
 
-          <div id="export-pdf-error-msg" style="display: none; background: #fef2f2; color: #991b1b; border: 1px solid #fca5a5; border-radius: 4px; padding: 8px 12px; margin-top: 14px; font-size: 13px;"></div>
+          <div id="export-pdf-error-msg" class="export-modal-error" style="display: none; border-radius: 4px; padding: 8px 12px; margin-top: 14px; font-size: 13px;"></div>
         </div>
         <div class="modal-footer" style="justify-content: flex-end; gap: 10px;">
           <button type="button" class="btn-secondary-action" id="btn-cancel-export-pdf">Cancel</button>
@@ -1819,9 +2219,10 @@
           <button type="button" class="modal-close-btn" id="btn-close-pptx-modal" aria-label="Close dialog">&times;</button>
         </div>
         <div class="modal-body" style="max-height: 75vh; overflow-y: auto; padding-right: 8px;">
-          <p style="font-size: 13.5px; color: var(--text-secondary); margin-bottom: 14px;">
+          <p style="font-size: 13.5px; color: var(--text-secondary); margin-bottom: 10px;">
             Choose slides to include, then export a native widescreen (16:9) PowerPoint presentation (.pptx).
           </p>
+          <div class="export-scope-note" id="pptx-export-scope-note" style="display: none;"></div>
 
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
             <span style="font-weight: 700; font-size: 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em;">Slides to Include</span>
@@ -1836,6 +2237,52 @@
               <input type="checkbox" id="pptx-opt-headlines" checked />
               <span>Headline summary</span>
             </label>
+            <label class="pdf-checkbox-label">
+              <input type="checkbox" id="pptx-opt-overview" checked />
+              <span>Overview and class comparison</span>
+            </label>
+            <label class="pdf-checkbox-label" id="pptx-comparison-option" style="display: none;">
+              <input type="checkbox" id="pptx-opt-comparison" checked />
+              <span>Snapshot comparison (summary, classes &amp; groups)</span>
+            </label>
+            <label class="pdf-checkbox-label">
+              <input type="checkbox" id="pptx-opt-suggested" checked />
+              <span>Suggested actions</span>
+            </label>
+            <label class="pdf-checkbox-label">
+              <input type="checkbox" id="pptx-opt-distance" checked />
+              <span>Distance from grade 5</span>
+            </label>
+            <label class="pdf-checkbox-label">
+              <input type="checkbox" id="pptx-opt-groups" checked />
+              <span>Student groups</span>
+            </label>
+            <label class="pdf-checkbox-label" id="pptx-movement-option" style="display: none;">
+              <input type="checkbox" id="pptx-opt-movement" checked />
+              <span>Movement and class balance</span>
+            </label>
+            <div id="pptx-qla-options" style="display: none; flex-direction: column; gap: 7px;">
+              <label class="pdf-checkbox-label">
+                <input type="checkbox" id="pptx-opt-qlaTop" checked />
+                <span>QLA: Top 5 priorities</span>
+              </label>
+              <label class="pdf-checkbox-label">
+                <input type="checkbox" id="pptx-opt-qlaPapers" checked />
+                <span>QLA: Papers and skills</span>
+              </label>
+              <label class="pdf-checkbox-label">
+                <input type="checkbox" id="pptx-opt-qlaQuestions" checked />
+                <span>QLA: Questions and heatmaps</span>
+              </label>
+              <label class="pdf-checkbox-label">
+                <input type="checkbox" id="pptx-opt-qlaClasses" checked />
+                <span>QLA: Approaches worth sharing</span>
+              </label>
+              <label class="pdf-checkbox-label">
+                <input type="checkbox" id="pptx-opt-qlaStudents" checked />
+                <span>QLA: Grade 4s by weakest paper</span>
+              </label>
+            </div>
           </div>
 
           <div style="border-top: 1px solid var(--border-color); padding-top: 12px; margin-bottom: 8px;">
@@ -1849,7 +2296,7 @@
             </div>
           </div>
 
-          <div id="export-pptx-error-msg" style="display: none; background: #fef2f2; color: #991b1b; border: 1px solid #fca5a5; border-radius: 4px; padding: 8px 12px; margin-top: 14px; font-size: 13px;"></div>
+          <div id="export-pptx-error-msg" class="export-modal-error" style="display: none; border-radius: 4px; padding: 8px 12px; margin-top: 14px; font-size: 13px;"></div>
         </div>
         <div class="modal-footer" style="justify-content: flex-end; gap: 10px;">
           <button type="button" class="btn-secondary-action" id="btn-cancel-export-pptx">Cancel</button>

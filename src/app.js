@@ -83,6 +83,28 @@ import {
   calculateBalanceFlags,
   compareClassNames
 } from './movementStats.js';
+import {
+  computeSnapshotComparison,
+  filterComparisonStudents,
+  sortComparisonStudents,
+  sortComparisonClasses,
+  formatDelta
+} from './snapshotComparison.js';
+import {
+  ANALYSIS_MODES,
+  buildAnalysisScopeSummary,
+  getDeckCards,
+  syncDeckOrder,
+  rotateDeckNext,
+  rotateDeckPrev,
+  bringCardToFront
+} from './analysisState.js';
+import {
+  toggleTableSortState,
+  sortStudentDetailRows,
+  sortDistanceClassRows,
+  sortStudentGroupRows
+} from './tableSort.js';
 
 // Configuration & Storage Keys
 export const STORAGE_PREFIX = 'class_snapshot_';
@@ -95,6 +117,7 @@ const MAX_ATTEMPTS = 5;
 const LOCKOUT_MS = 60 * 1000; // 60 seconds
 
 // Application State (In-Memory Only - Privacy Compliant)
+let primarySnapshot = null; // { fileName, snapshotName, records, diagnostics }
 let allRecords = [];
 let currentFileName = '';
 let currentSnapshotName = '';
@@ -102,15 +125,46 @@ let currentDiagnostics = null;
 let isNameHidden = false;
 let currentPseudonymMaps = null;
 
+// Analysis Scope & Card Deck State (In-Memory Only)
+let activeAnalysisMode = ANALYSIS_MODES.ALL;
+let deckOrder = [];
+let deckLayoutMode = 'deck'; // 'deck' | 'scroll'
+
+// Interactive Table Sort State (In-Memory Only)
+let distanceClassSort = { key: null, dir: 'desc' };
+let farthestSort = { key: 'gap', dir: 'desc' };
+let shortfallSort = { key: 'shortfall', dir: 'desc' };
+let cohortGroupsSort = { key: null, dir: 'desc' };
+let classGroupsSort = {};
+let qlaTopicsOverviewSort = { key: 'avgFacility', dir: 'asc' };
+let deckAnimTimer = null;
+
 // QLA State (In-Memory Only - Privacy Compliant, Never in localStorage)
 let currentQlaData = null; // { rawSheets, fileName, assessmentTitle, papers, diagnostics }
 let currentQlaFile = null;
+
+// Snapshot Comparison State (In-Memory Only - Privacy Compliant, Never in localStorage)
+let comparisonSnapshot = null; // { fileName, snapshotName, records, diagnostics }
+let comparisonOrderSwapped = false; // false: uploaded comparison = Baseline -> Snapshot 1 = Current
+let comparisonState = {
+  classSortKey: 'avgGradeDelta',
+  classSortDir: 'desc',
+  filters: {
+    className: 'ALL',
+    movement: 'ALL',
+    sen: 'ALL',
+    disadvantaged: 'ALL'
+  },
+  sortBy: 'gain-desc'
+};
 
 // New Classes State (In-Memory Only - Never in localStorage)
 let isNewClassesEnabled = false;
 let stagedClassFiles = [];
 let classListsData = null; // { matchedCount, inSnapshotNotInNewClass, inNewClassesNoMockResult, conflicts, allNewClassStudents }
 let ignoredClassListDiscrepancies = false;
+let ignoredMissingEstimates = false;
+let isDiagnosticsCollapsed = false;
 let activeGrouping = 'current'; // 'current' (Year 10) or 'new' (Year 11)
 
 // Overview & Class Comparison State
@@ -200,6 +254,7 @@ let topPerformersClassChosen = false;
 
 let pdfExportOptions = {
   overview: true,
+  comparison: true,
   suggested: true,
   suggestedFull: false,
   distance: true,
@@ -218,6 +273,17 @@ let pdfExportOptions = {
 
 let pptxExportOptions = {
   headlines: true,
+  overview: true,
+  comparison: true,
+  suggested: true,
+  distance: true,
+  groups: true,
+  movement: true,
+  qlaTop: true,
+  qlaPapers: true,
+  qlaQuestions: true,
+  qlaClasses: true,
+  qlaStudents: true,
   hideNames: false
 };
 
@@ -367,6 +433,7 @@ async function handleLoginSubmit(e) {
 
 function handleLogout() {
   clearQlaData();
+  clearComparisonSnapshot();
   sessionStorage.removeItem(SESSION_AUTH_KEY);
   checkAuth();
   showToast('Signed out.');
@@ -394,10 +461,13 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
   const panel = document.getElementById('diagnostics-panel');
   const fileSub = document.getElementById('diagnostics-file-sub');
   const statusBadge = document.getElementById('diagnostics-status-badge');
+  const btnToggleDiagnostics = document.getElementById('btn-toggle-diagnostics');
   const content = document.getElementById('diagnostics-content');
   if (!panel || !content) return;
   const hasDiscrepancies = diagnostics.unmatchedColumns.length > 0 || (classListsData?.conflicts?.length || 0) > 0;
   const showDiscrepancies = !ignoredClassListDiscrepancies;
+  const hasMissingEstimates = Boolean(diagnostics.missingEstimateList && diagnostics.missingEstimateList.length > 0);
+  const showNoticesBar = hasDiscrepancies || hasMissingEstimates;
 
   if (fileSub) {
     fileSub.textContent = snapshotName
@@ -405,8 +475,15 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
       : `Source file: ${fileName}`;
   }
 
+  if (btnToggleDiagnostics) {
+    btnToggleDiagnostics.textContent = isDiagnosticsCollapsed ? 'Show diagnostics' : 'Hide diagnostics';
+  }
+  content.style.display = isDiagnosticsCollapsed ? 'none' : 'block';
+
   if (statusBadge) {
-    const hasAlerts = diagnostics.numberNotSat > 0 || diagnostics.numberMissingEstimate > 0 || diagnostics.duplicateStudents > 0;
+    const hasAlerts = diagnostics.numberNotSat > 0 ||
+      (!ignoredMissingEstimates && diagnostics.numberMissingEstimate > 0) ||
+      diagnostics.duplicateStudents > 0;
     statusBadge.innerHTML = hasAlerts
       ? `<span class="diag-pill-badge diag-pill-amber">⚠️ Notice items detected</span>`
       : `<span class="diag-pill-badge diag-pill-green">✓ Validated &amp; ready</span>`;
@@ -421,7 +498,9 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
     : `<span class="diag-pill-badge diag-pill-green" style="margin-top:6px;">All sat</span>`;
 
   const missingEstPill = diagnostics.numberMissingEstimate > 0
-    ? `<span class="diag-pill-badge diag-pill-amber" style="margin-top:6px;">Progress missing</span>`
+    ? (ignoredMissingEstimates
+        ? `<span class="diag-pill-badge diag-pill-gray" style="margin-top:6px;">Ignored</span>`
+        : `<span class="diag-pill-badge diag-pill-amber" style="margin-top:6px;">Progress missing</span>`)
     : `<span class="diag-pill-badge diag-pill-green" style="margin-top:6px;">Complete</span>`;
 
   const dupPill = diagnostics.duplicateStudents > 0
@@ -459,22 +538,48 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
   // List of students with missing estimates (estimate 0 or blank)
   let missingEstimateHtml = '';
   if (diagnostics.missingEstimateList && diagnostics.missingEstimateList.length > 0) {
-    const items = diagnostics.missingEstimateList.slice(0, 10).map(s => {
-      return `<li><strong>${escapeHtml(s.name)}</strong> · ${escapeHtml(s.className)} (Estimate 0 or blank)</li>`;
+    const missingCount = diagnostics.missingEstimateList.length;
+    const allMissingItems = diagnostics.missingEstimateList.map((s, idx) => {
+      const displayName = isNameHidden
+        ? `Student ${idx + 1}`
+        : (s.name || `${s.surname || ''}, ${s.firstName || ''}`.trim());
+      const resultTag = s.result ? ` · Result: ${escapeHtml(String(s.result))}` : '';
+      return `<li><strong>${escapeHtml(displayName)}</strong> · ${escapeHtml(s.className || 'Unassigned')}${resultTag} <span style="color: var(--text-muted);">(Estimate 0 or blank)</span></li>`;
     }).join('');
-    const extraCount = diagnostics.missingEstimateList.length - 10;
-    const extraNote = extraCount > 0 ? `<li><em>...and ${extraCount} more</em></li>` : '';
-    missingEstimateHtml = `
-      <div class="diag-list-card" style="border-left: 4px solid #f59e0b;">
-        <div class="diag-list-title" style="color: #92400e;">
-          <span>ℹ️</span> Students with Missing Estimates (${diagnostics.missingEstimateList.length}) — Progress also set to missing
+
+    if (ignoredMissingEstimates) {
+      missingEstimateHtml = `
+        <div class="diag-list-card" style="border-left: 4px solid var(--border-color, #e2e8f0); background: var(--bg-surface-elevated, #f8f9fb); padding: 10px 14px; margin-top: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+            <span style="font-size: 13px; color: var(--text-muted);">
+              <span>ℹ️</span> Missing estimates notice ignored (${missingCount} ${missingCount === 1 ? 'student' : 'students'} without KS2/target estimate — excluded from progress averages).
+            </span>
+            <button type="button" class="btn-secondary-action btn-ignore-missing-estimates">Show missing estimates</button>
+          </div>
+          <details class="diag-ignored-students-details" id="diag-ignored-missing-estimates-details">
+            <summary>View all ${missingCount} ${missingCount === 1 ? 'student' : 'students'} whose missing-estimate data is ignored</summary>
+            <ul class="diag-list-items diag-ignored-students-list">
+              ${allMissingItems}
+            </ul>
+          </details>
         </div>
-        <ul class="diag-list-items">
-          ${items}
-          ${extraNote}
-        </ul>
-      </div>
-    `;
+      `;
+    } else {
+      missingEstimateHtml = `
+        <div class="diag-list-card" style="border-left: 4px solid #f59e0b;">
+          <div class="diag-list-title" style="color: #92400e; justify-content: space-between; flex-wrap: wrap; display: flex; align-items: center; gap: 8px;">
+            <span>ℹ️ Students with Missing Estimates (${missingCount}) — Progress also set to missing</span>
+            <button type="button" class="btn-secondary-action btn-ignore-missing-estimates">Ignore missing estimates</button>
+          </div>
+          <details class="diag-ignored-students-details" id="diag-missing-estimates-details" open>
+            <summary>Show/hide all ${missingCount} ${missingCount === 1 ? 'student' : 'students'} with missing estimates</summary>
+            <ul class="diag-list-items diag-ignored-students-list">
+              ${allMissingItems}
+            </ul>
+          </details>
+        </div>
+      `;
+    }
   }
 
   // List of duplicate students
@@ -575,6 +680,20 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
       `;
     }
 
+    let adaptationsHtml = '';
+    if (qDiag.adaptations && qDiag.adaptations.length > 0) {
+      adaptationsHtml = `
+        <div class="diag-list-card" style="border-left: 4px solid #2563eb; margin-top: 14px;">
+          <div class="diag-list-title" style="color: #1e40af;">
+            <span>✨</span> Automatic QLA Format Adaptations (${qDiag.adaptations.length})
+          </div>
+          <ul class="diag-list-items">
+            ${qDiag.adaptations.map(note => `<li>${escapeHtml(note)}</li>`).join('')}
+          </ul>
+        </div>
+      `;
+    }
+
     qlaDiagHtml = `
       <div class="diag-qla-block">
         <div class="diag-qla-header">
@@ -582,7 +701,7 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
             <span>📑</span> QLA
           </div>
           <div>
-            <span class="diag-pill-badge diag-pill-green">QLA Active</span>
+            <span class="diag-pill-badge diag-pill-green">QLA Active · ${qDiag.topicsDetectedCount || 0} topics detected</span>
           </div>
         </div>
 
@@ -608,6 +727,7 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
           </table>
         </div>
 
+        ${adaptationsHtml}
         ${unmatchedHtml}
         ${warningsHtml}
       </div>
@@ -615,10 +735,15 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
   }
 
   content.innerHTML = `
-    ${hasDiscrepancies ? `
+    ${showNoticesBar ? `
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;">
-        <button type="button" class="btn-secondary-action btn-ignore-class-discrepancies">${showDiscrepancies ? 'Ignore these discrepancies' : 'Show discrepancies'}</button>
-        <span style="font-size: 12px; color: var(--text-muted);">${showDiscrepancies ? 'Hides unmatched columns and class-list status notices only; snapshot values stay in use.' : 'Notices hidden for this upload.'}</span>
+        ${hasDiscrepancies ? `
+          <button type="button" class="btn-secondary-action btn-ignore-class-discrepancies">${showDiscrepancies ? 'Ignore these discrepancies' : 'Show discrepancies'}</button>
+        ` : ''}
+        ${hasMissingEstimates ? `
+          <button type="button" class="btn-secondary-action btn-ignore-missing-estimates">${ignoredMissingEstimates ? 'Show missing estimates' : 'Ignore missing estimates'}</button>
+        ` : ''}
+        <span style="font-size: 12px; color: var(--text-muted);">${(showDiscrepancies && !ignoredMissingEstimates) ? 'Hides unmatched columns and notices; snapshot values stay in use.' : 'Notices hidden for this upload.'}</span>
       </div>
     ` : ''}
     <div class="diagnostic-grid">
@@ -715,6 +840,11 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
     renderDiagnostics(diagnostics, fileName, snapshotName);
   }));
 
+  content.querySelectorAll('.btn-ignore-missing-estimates').forEach(button => button.addEventListener('click', () => {
+    ignoredMissingEstimates = !ignoredMissingEstimates;
+    renderDiagnostics(diagnostics, fileName, snapshotName);
+  }));
+
   panel.style.display = 'block';
 }
 
@@ -722,7 +852,7 @@ function renderDiagnostics(diagnostics, fileName, snapshotName) {
  * Return records formatted for active grouping ('current' or 'new')
  */
 function getActiveRecords(grouping = activeGrouping) {
-  if (grouping === 'new' && classListsData) {
+  if (grouping === 'new' && classListsData && activeAnalysisMode !== ANALYSIS_MODES.SNAPSHOT_2) {
     const matchedSnapshot = allRecords
       .filter(r => r.hasNewClass && r.newClassName)
       .map(r => ({
@@ -801,6 +931,7 @@ function setActiveGrouping(grouping) {
 
   // Re-render all dashboard views
   renderOverviewSection();
+  renderSnapshotComparisonSection(true);
   renderDistanceSection(true);
   renderStudentGroupsSection(true);
   renderMovementAndBalanceSection();
@@ -846,6 +977,8 @@ function clearClassLists() {
   if (currentDiagnostics) {
     renderDiagnostics(currentDiagnostics, currentFileName, currentSnapshotName);
   }
+  updateUploadCardStates();
+  updateWorkspaceClarityUI();
 }
 
 /**
@@ -1275,6 +1408,22 @@ function renderDistanceSection(rebuildClassSelect = true) {
   section.style.display = 'block';
 }
 
+function updateTableSortHeaderIndicators(headRowId, sortState) {
+  const headRow = document.getElementById(headRowId);
+  if (!headRow || typeof headRow.querySelectorAll !== 'function') return;
+  const ths = headRow.querySelectorAll('th[data-sort-key]');
+  ths.forEach(th => {
+    const key = th.getAttribute('data-sort-key');
+    const indicator = th.querySelector('.sort-indicator');
+    const isActive = Boolean(sortState && sortState.key === key);
+    th.classList.toggle('sort-active', isActive);
+    th.setAttribute('aria-sort', isActive ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    if (indicator) {
+      indicator.textContent = isActive ? (sortState.dir === 'asc' ? '↑' : '↓') : '↕';
+    }
+  });
+}
+
 /**
  * Component 1: Distance from Grade 5 by Class
  */
@@ -1283,13 +1432,18 @@ function renderDistanceClassTable(records) {
   if (!tbody) return;
 
   const { classes, cohort } = calculateDistanceBreakdownByClass(records);
+  updateTableSortHeaderIndicators('distance-by-class-head-row', distanceClassSort);
 
   if (classes.length === 0) {
     tbody.innerHTML = `<tr><td colspan="7" class="empty-state-banner">No student records match the active filter criteria.</td></tr>`;
     return;
   }
 
-  const rowsHtml = classes.map(c => {
+  const orderedClasses = distanceClassSort.key
+    ? sortDistanceClassRows(classes, distanceClassSort.key, distanceClassSort.dir)
+    : classes;
+
+  const rowsHtml = orderedClasses.map(c => {
     const highlightClass = c.isHighestAvgGap ? 'class="highlight-highest-gap"' : '';
     const highestBadge = c.isHighestAvgGap
       ? `<span class="highest-gap-badge" title="Highest average gap among students below Grade 5">⚠️ Highest gap</span>`
@@ -1340,7 +1494,7 @@ function renderDistanceClassTable(records) {
 }
 
 /**
- * Component 2: Farthest from grade 5 (sorted by gap descending)
+ * Component 2: Farthest from grade 5 (clickable column sorting; default largest gap first)
  */
 function renderFarthestFromGrade5(records, groupedView = groupFarthestByClass) {
   const tbody = document.getElementById('tbody-farthest');
@@ -1350,7 +1504,13 @@ function renderFarthestFromGrade5(records, groupedView = groupFarthestByClass) {
   const groupButton = document.getElementById('btn-group-farthest');
   if (!tbody) return;
 
-  const farthestList = getFarthestFromGrade5(records);
+  const baseList = getFarthestFromGrade5(records);
+  const farthestList = sortStudentDetailRows(baseList, farthestSort.key || 'gap', farthestSort.dir || 'desc', {
+    getDisplayName: (s, idx) => getDisplayStudentName(s, isNameHidden, idx + 1)
+  });
+
+  updateTableSortHeaderIndicators('farthest-head-row', farthestSort);
+
   if (countBadge) {
     countBadge.textContent = `${farthestList.length} student${farthestList.length === 1 ? '' : 's'}`;
   }
@@ -1379,24 +1539,42 @@ function renderFarthestFromGrade5(records, groupedView = groupFarthestByClass) {
 
   if (groupedContainer) {
     const grouped = getFarthestFromGrade5ByClass(records);
+    const arrowFor = (key) => {
+      if (farthestSort.key !== key) return '↕';
+      return farthestSort.dir === 'asc' ? '↑' : '↓';
+    };
     groupedContainer.innerHTML = `
       <h3>Farthest from grade 5 by class</h3>
-      ${grouped.map(({ className, students }) => `
+      ${grouped.map(({ className, students }) => {
+        const sortedClassStudents = sortStudentDetailRows(students, farthestSort.key || 'gap', farthestSort.dir || 'desc', {
+          getDisplayName: (s, idx) => getDisplayStudentName(s, isNameHidden, idx + 1)
+        });
+        return `
         <div class="closest-class-card">
           <div class="closest-class-header">
             <strong>Class ${escapeHtml(className)}</strong>
-            <span class="closest-class-count-tag">${students.length} student${students.length === 1 ? '' : 's'} two or more grades away</span>
+            <span class="closest-class-count-tag">${sortedClassStudents.length} student${sortedClassStudents.length === 1 ? '' : 's'} two or more grades away</span>
           </div>
-          ${students.length ? `
+          ${sortedClassStudents.length ? `
             <div class="table-responsive">
               <table class="comparison-table student-detail-table">
-                <thead><tr><th>Name</th><th>Class</th><th>Result</th><th>Estimate</th><th>Gap</th><th>SEN</th><th>Disadvantaged</th><th>Attendance</th></tr></thead>
-                <tbody>${students.map(renderRow).join('')}</tbody>
+                <thead><tr>
+                  <th style="text-align: left;" data-farthest-sort="name" class="sortable-col">Student <span class="sort-indicator">${arrowFor('name')}</span></th>
+                  <th style="text-align: left;" data-farthest-sort="className" class="sortable-col">Class <span class="sort-indicator">${arrowFor('className')}</span></th>
+                  <th data-farthest-sort="points" class="sortable-col">Result <span class="sort-indicator">${arrowFor('points')}</span></th>
+                  <th data-farthest-sort="estimate" class="sortable-col">Estimate <span class="sort-indicator">${arrowFor('estimate')}</span></th>
+                  <th data-farthest-sort="gap" class="sortable-col">Gap <span class="sort-indicator">${arrowFor('gap')}</span></th>
+                  <th data-farthest-sort="sen" class="sortable-col">SEN <span class="sort-indicator">${arrowFor('sen')}</span></th>
+                  <th data-farthest-sort="disadvantaged" class="sortable-col">Disadvantaged <span class="sort-indicator">${arrowFor('disadvantaged')}</span></th>
+                  <th data-farthest-sort="attendance" class="sortable-col">Attendance <span class="sort-indicator">${arrowFor('attendance')}</span></th>
+                </tr></thead>
+                <tbody>${sortedClassStudents.map(renderRow).join('')}</tbody>
               </table>
             </div>
           ` : '<p>No students two or more grades from grade 5.</p>'}
         </div>
-      `).join('') || '<p>No classes match the active filters.</p>'}
+      `;
+      }).join('') || '<p>No classes match the active filters.</p>'}
     `;
     groupedContainer.style.display = groupedView ? 'block' : 'none';
   }
@@ -1490,7 +1668,12 @@ function renderEstimate5PlusShortfall(records) {
   const countBadge = document.getElementById('shortfall-count-badge');
   if (!tbody) return;
 
-  const list = getEstimate5PlusShortfall(records);
+  const baseList = getEstimate5PlusShortfall(records);
+  const list = sortStudentDetailRows(baseList, shortfallSort.key || 'shortfall', shortfallSort.dir || 'desc', {
+    getDisplayName: (s, idx) => getDisplayStudentName(s, isNameHidden, idx + 1)
+  });
+
+  updateTableSortHeaderIndicators('shortfall-head-row', shortfallSort);
 
   if (countBadge) {
     countBadge.textContent = `${list.length} student${list.length === 1 ? '' : 's'}`;
@@ -1549,17 +1732,70 @@ function renderStudentGroupsSection(resetSelection = false) {
   section.style.display = 'block';
 }
 
+function renderGroupMetricsRowHtml(group, showCategoryTag = false) {
+  const avgGradeDisplay = group.tooFew
+    ? `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`
+    : (group.averageGrade !== null ? `<strong>${group.averageGrade.toFixed(2)}</strong>` : `<span style="color:var(--text-muted);">-</span>`);
+
+  const pct5PlusDisplay = group.tooFew
+    ? `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`
+    : (group.satCount > 0 ? `<strong>${formatPct(group.pct5Plus)}</strong>` : `<span style="color:var(--text-muted);">-</span>`);
+
+  const progressDisplay = group.tooFew
+    ? `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`
+    : (group.averageProgress !== null ? `${formatProgress(group.averageProgress)} <span style="font-size:11.5px;color:var(--text-muted);">(n=${group.progressCount})</span>` : `<span style="color:var(--text-muted);">-</span>`);
+
+  let gapDisplay = '';
+  if (group.tooFew) {
+    gapDisplay = `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`;
+  } else {
+    const parts = [];
+    if (group.gradeGap !== null) {
+      const sign = group.gradeGap > 0 ? '+' : '';
+      const cls = group.gradeGap > 0 ? 'badge-gap-pos' : (group.gradeGap < 0 ? 'badge-gap-neg' : 'badge-gap-neutral');
+      parts.push(`<span class="${cls}">${sign}${group.gradeGap.toFixed(1)} grades</span>`);
+    }
+    if (group.progressGap !== null) {
+      const sign = group.progressGap > 0 ? '+' : '';
+      const cls = group.progressGap > 0 ? 'badge-gap-pos' : (group.progressGap < 0 ? 'badge-gap-neg' : 'badge-gap-neutral');
+      parts.push(`<span class="${cls}" style="font-size:12px;">Prog: ${sign}${group.progressGap.toFixed(2)}</span>`);
+    }
+    gapDisplay = parts.length > 0 ? parts.join(' <span style="color:var(--text-muted);">·</span> ') : `<span style="color:var(--text-muted);">-</span>`;
+  }
+
+  const categoryTag = showCategoryTag && group.category
+    ? `<span class="group-category-subtag">${escapeHtml(group.category)}</span>`
+    : '';
+
+  return `
+    <tr>
+      <td style="text-align: left;"><strong>${escapeHtml(group.name)}</strong>${categoryTag}</td>
+      <td><strong>${group.studentsCount}</strong></td>
+      <td>${avgGradeDisplay}</td>
+      <td>${pct5PlusDisplay}</td>
+      <td>${progressDisplay}</td>
+      <td>${gapDisplay}</td>
+    </tr>
+  `;
+}
+
 /**
- * 1. Cohort Breakdown by Student Group
+ * 1. Cohort Breakdown by Student Group (supports clickable highest <-> lowest sorting)
  */
 function renderCohortStudentGroups() {
   const tbody = document.getElementById('tbody-cohort-student-groups');
   const countBadge = document.getElementById('cohort-groups-count-badge');
+  const resetSortBtn = document.getElementById('btn-reset-cohort-groups-sort');
   if (!tbody) return;
 
   const activeRecords = getActiveRecords();
   const hasClassLists = Boolean(classListsData);
   const categories = calculateStudentGroupsBreakdown(activeRecords, activeRecords, { includeEAL: hasClassLists });
+
+  updateTableSortHeaderIndicators('cohort-groups-head-row', cohortGroupsSort);
+  if (resetSortBtn) {
+    resetSortBtn.style.display = cohortGroupsSort.key ? 'inline-flex' : 'none';
+  }
 
   if (countBadge) {
     const catLabel = hasClassLists ? '6 categories (including EAL)' : '5 categories';
@@ -1567,70 +1803,44 @@ function renderCohortStudentGroups() {
   }
 
   let html = '';
-  categories.forEach(cat => {
-    html += `
-      <tr class="category-group-row">
-        <td colspan="6">
-          <span style="display:inline-flex; align-items:center; gap:6px;">
-            📁 <strong>${escapeHtml(cat.category)}</strong>
-          </span>
-        </td>
-      </tr>
-    `;
-
-    cat.groups.forEach(group => {
-      const avgGradeDisplay = group.tooFew
-        ? `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`
-        : (group.averageGrade !== null ? `<strong>${group.averageGrade.toFixed(2)}</strong>` : `<span style="color:var(--text-muted);">-</span>`);
-
-      const pct5PlusDisplay = group.tooFew
-        ? `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`
-        : (group.satCount > 0 ? `<strong>${formatPct(group.pct5Plus)}</strong>` : `<span style="color:var(--text-muted);">-</span>`);
-
-      const progressDisplay = group.tooFew
-        ? `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`
-        : (group.averageProgress !== null ? `${formatProgress(group.averageProgress)} <span style="font-size:11.5px;color:var(--text-muted);">(n=${group.progressCount})</span>` : `<span style="color:var(--text-muted);">-</span>`);
-
-      let gapDisplay = '';
-      if (group.tooFew) {
-        gapDisplay = `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`;
-      } else {
-        const parts = [];
-        if (group.gradeGap !== null) {
-          const sign = group.gradeGap > 0 ? '+' : '';
-          const cls = group.gradeGap > 0 ? 'badge-gap-pos' : (group.gradeGap < 0 ? 'badge-gap-neg' : 'badge-gap-neutral');
-          parts.push(`<span class="${cls}">${sign}${group.gradeGap.toFixed(1)} grades</span>`);
-        }
-        if (group.progressGap !== null) {
-          const sign = group.progressGap > 0 ? '+' : '';
-          const cls = group.progressGap > 0 ? 'badge-gap-pos' : (group.progressGap < 0 ? 'badge-gap-neg' : 'badge-gap-neutral');
-          parts.push(`<span class="${cls}" style="font-size:12px;">Prog: ${sign}${group.progressGap.toFixed(2)}</span>`);
-        }
-        gapDisplay = parts.length > 0 ? parts.join(' <span style="color:var(--text-muted);">·</span> ') : `<span style="color:var(--text-muted);">-</span>`;
-      }
-
+  if (cohortGroupsSort.key) {
+    const sortedGroups = sortStudentGroupRows(categories, cohortGroupsSort.key, cohortGroupsSort.dir);
+    html = sortedGroups.map(group => renderGroupMetricsRowHtml(group, true)).join('');
+  } else {
+    categories.forEach(cat => {
       html += `
-        <tr>
-          <td style="text-align: left;"><strong>${escapeHtml(group.name)}</strong></td>
-          <td><strong>${group.studentsCount}</strong></td>
-          <td>${avgGradeDisplay}</td>
-          <td>${pct5PlusDisplay}</td>
-          <td>${progressDisplay}</td>
-          <td>${gapDisplay}</td>
+        <tr class="category-group-row">
+          <td colspan="6">
+            <span style="display:inline-flex; align-items:center; gap:6px;">
+              📁 <strong>${escapeHtml(cat.category)}</strong>
+            </span>
+          </td>
         </tr>
       `;
+      cat.groups.forEach(group => {
+        html += renderGroupMetricsRowHtml(group, false);
+      });
     });
-  });
+  }
 
   tbody.innerHTML = html;
 }
 
 /**
- * 2. Breakdown per Class (Expandable)
+ * 2. Breakdown per Class (Expandable, with clickable column sorting per class)
  */
 function renderClassStudentGroupsBreakdown() {
   const container = document.getElementById('classes-group-accordion-container');
   if (!container) return;
+
+  // Preserve open accordion state across sort re-renders
+  const previouslyOpen = new Set();
+  const existingHeaders = container.querySelectorAll?.('.class-accordion-header.active') || [];
+  existingHeaders.forEach(h => {
+    const item = h.closest('.class-accordion-item');
+    const cName = item?.getAttribute('data-class-name');
+    if (cName) previouslyOpen.add(cName);
+  });
 
   const activeRecords = getActiveRecords();
   const hasClassLists = Boolean(classListsData);
@@ -1643,71 +1853,37 @@ function renderClassStudentGroupsBreakdown() {
 
   let html = '';
   classBreakdowns.forEach((c, cIdx) => {
+    const sortState = classGroupsSort[c.className] || { key: null, dir: 'desc' };
     let tableRows = '';
 
-    c.breakdown.forEach(cat => {
-      tableRows += `
-        <tr class="category-group-row">
-          <td colspan="6">
-            <span style="display:inline-flex; align-items:center; gap:6px;">
-              📁 <strong>${escapeHtml(cat.category)}</strong>
-            </span>
-          </td>
-        </tr>
-      `;
-
-      cat.groups.forEach(group => {
-        // Small group rule: If a group has fewer than 5 students in a class, show the count but grey out percentages with note "too few to compare"
-        const avgGradeDisplay = group.tooFew
-          ? `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`
-          : (group.averageGrade !== null ? `<strong>${group.averageGrade.toFixed(2)}</strong>` : `<span style="color:var(--text-muted);">-</span>`);
-
-        const pct5PlusDisplay = group.tooFew
-          ? `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`
-          : (group.satCount > 0 ? `<strong>${formatPct(group.pct5Plus)}</strong>` : `<span style="color:var(--text-muted);">-</span>`);
-
-        const progressDisplay = group.tooFew
-          ? `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`
-          : (group.averageProgress !== null ? `${formatProgress(group.averageProgress)} <span style="font-size:11.5px;color:var(--text-muted);">(n=${group.progressCount})</span>` : `<span style="color:var(--text-muted);">-</span>`);
-
-        let gapDisplay = '';
-        if (group.tooFew) {
-          gapDisplay = `<span class="too-few-suppressed">-</span> <span class="too-few-tag">too few to compare</span>`;
-        } else {
-          const parts = [];
-          if (group.gradeGap !== null) {
-            const sign = group.gradeGap > 0 ? '+' : '';
-            const cls = group.gradeGap > 0 ? 'badge-gap-pos' : (group.gradeGap < 0 ? 'badge-gap-neg' : 'badge-gap-neutral');
-            parts.push(`<span class="${cls}">${sign}${group.gradeGap.toFixed(1)} grades</span>`);
-          }
-          if (group.progressGap !== null) {
-            const sign = group.progressGap > 0 ? '+' : '';
-            const cls = group.progressGap > 0 ? 'badge-gap-pos' : (group.progressGap < 0 ? 'badge-gap-neg' : 'badge-gap-neutral');
-            parts.push(`<span class="${cls}" style="font-size:12px;">Prog: ${sign}${group.progressGap.toFixed(2)}</span>`);
-          }
-          gapDisplay = parts.length > 0 ? parts.join(' <span style="color:var(--text-muted);">·</span> ') : `<span style="color:var(--text-muted);">-</span>`;
-        }
-
+    if (sortState.key) {
+      const sortedGroups = sortStudentGroupRows(c.breakdown, sortState.key, sortState.dir);
+      tableRows = sortedGroups.map(group => renderGroupMetricsRowHtml(group, true)).join('');
+    } else {
+      c.breakdown.forEach(cat => {
         tableRows += `
-          <tr>
-            <td style="text-align: left;"><strong>${escapeHtml(group.name)}</strong></td>
-            <td><strong>${group.studentsCount}</strong></td>
-            <td>${avgGradeDisplay}</td>
-            <td>${pct5PlusDisplay}</td>
-            <td>${progressDisplay}</td>
-            <td>${gapDisplay}</td>
+          <tr class="category-group-row">
+            <td colspan="6">
+              <span style="display:inline-flex; align-items:center; gap:6px;">
+                📁 <strong>${escapeHtml(cat.category)}</strong>
+              </span>
+            </td>
           </tr>
         `;
+        cat.groups.forEach(group => {
+          tableRows += renderGroupMetricsRowHtml(group, false);
+        });
       });
-    });
+    }
 
-    // Expand the first class by default for immediate discoverability
-    const isFirst = cIdx === 0;
+    const isOpen = previouslyOpen.size > 0 ? previouslyOpen.has(c.className) : cIdx === 0;
     const classSatCount = activeRecords.filter(r => (r.activeClass || r.className) === c.className && !r.isNotSat && r.points !== null && !isNaN(r.points)).length;
+    const arrow = (key) => (sortState.key === key ? (sortState.dir === 'asc' ? '↑' : '↓') : '↕');
+    const activeCls = (key) => (sortState.key === key ? 'sortable-col sort-active' : 'sortable-col');
 
     html += `
       <div class="class-accordion-item" data-class-name="${escapeHtml(c.className)}">
-        <button type="button" class="class-accordion-header ${isFirst ? 'active' : ''}" aria-expanded="${isFirst ? 'true' : 'false'}">
+        <button type="button" class="class-accordion-header ${isOpen ? 'active' : ''}" aria-expanded="${isOpen ? 'true' : 'false'}">
           <div style="display: flex; align-items: center; gap: 8px;">
             <span>📁</span>
             <span>Class <strong>${escapeHtml(c.className)}</strong></span>
@@ -1718,17 +1894,17 @@ function renderClassStudentGroupsBreakdown() {
             <span class="accordion-chevron">▼</span>
           </div>
         </button>
-        <div class="class-accordion-body" style="display: ${isFirst ? 'block' : 'none'};">
+        <div class="class-accordion-body" style="display: ${isOpen ? 'block' : 'none'};">
           <div class="table-responsive">
-            <table class="comparison-table">
+            <table class="comparison-table" data-class-groups-table="${escapeHtml(c.className)}">
               <thead>
                 <tr>
-                  <th style="text-align: left;">Group</th>
-                  <th>Students</th>
-                  <th>Average Grade</th>
-                  <th>% 5+</th>
-                  <th>Average Progress (with n)</th>
-                  <th>Gap vs Cohort Rest</th>
+                  <th style="text-align: left;" data-class-sort="name" class="${activeCls('name')}">Group <span class="sort-indicator">${arrow('name')}</span></th>
+                  <th data-class-sort="studentsCount" class="${activeCls('studentsCount')}">Students <span class="sort-indicator">${arrow('studentsCount')}</span></th>
+                  <th data-class-sort="averageGrade" class="${activeCls('averageGrade')}">Average Grade <span class="sort-indicator">${arrow('averageGrade')}</span></th>
+                  <th data-class-sort="pct5Plus" class="${activeCls('pct5Plus')}">% 5+ <span class="sort-indicator">${arrow('pct5Plus')}</span></th>
+                  <th data-class-sort="averageProgress" class="${activeCls('averageProgress')}">Average Progress (with n) <span class="sort-indicator">${arrow('averageProgress')}</span></th>
+                  <th data-class-sort="gradeGap" class="${activeCls('gradeGap')}">Gap vs Cohort Rest <span class="sort-indicator">${arrow('gradeGap')}</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -1759,6 +1935,23 @@ function renderClassStudentGroupsBreakdown() {
         header.setAttribute('aria-expanded', 'true');
         body.style.display = 'block';
       }
+    });
+  });
+
+  // Bind per-class group table column sort clicks
+  const sortThs = container.querySelectorAll('th[data-class-sort]');
+  sortThs.forEach(th => {
+    th.addEventListener('click', () => {
+      const table = th.closest('table[data-class-groups-table]');
+      const className = table?.getAttribute('data-class-groups-table');
+      const key = th.getAttribute('data-class-sort');
+      if (!className || !key) return;
+      const prev = classGroupsSort[className] || { key: null, dir: 'desc' };
+      classGroupsSort[className] = toggleTableSortState(prev, key, {
+        textKeys: ['name'],
+        allowResetOnThirdClick: true
+      });
+      renderClassStudentGroupsBreakdown();
     });
   });
 }
@@ -2849,6 +3042,9 @@ function confirmAndApplyClassLists() {
     renderQlaActionsTab();
   }
 
+  updateUploadCardStates();
+  updateWorkspaceClarityUI();
+
   showToast(`Matched ${mergeResult.matchedCount} students to Year 11 classes.`);
 }
 
@@ -2912,7 +3108,9 @@ function updateQlaCardLoaded(qlaResult) {
   if (titleEl) titleEl.textContent = qlaResult.assessmentTitle;
   if (countEl) {
     const numPapers = qlaResult.papers.length;
-    countEl.textContent = `${numPapers} ${numPapers === 1 ? 'paper' : 'papers'} loaded`;
+    const topicsCount = qlaResult.diagnostics?.topicsDetectedCount || 0;
+    const topicPart = topicsCount > 0 ? ` · ${topicsCount} ${topicsCount === 1 ? 'topic' : 'topics'} detected` : '';
+    countEl.textContent = `${numPapers} ${numPapers === 1 ? 'paper' : 'papers'} loaded${topicPart}`;
   }
   if (loadedInfo) loadedInfo.style.display = 'block';
 }
@@ -2932,12 +3130,19 @@ function clearQlaData(options = { notify: false }) {
   const subText = document.getElementById('qla-sub-text');
   const errorEl = document.getElementById('qla-upload-error');
   const insightsSection = document.getElementById('section-qla-insights');
+  const formatBanner = document.getElementById('qla-format-summary-banner');
+  const topicsCard = document.getElementById('qla-topics-overview-card');
 
   if (loadedInfo) loadedInfo.style.display = 'none';
-  if (btnContainer) btnContainer.style.display = 'block';
+  if (btnContainer) btnContainer.style.display = 'flex';
   if (subText) subText.style.display = 'block';
   if (errorEl) errorEl.style.display = 'none';
   if (insightsSection) insightsSection.style.display = 'none';
+  if (formatBanner) {
+    formatBanner.innerHTML = '';
+    formatBanner.style.display = 'none';
+  }
+  if (topicsCard) topicsCard.style.display = 'none';
 
   if (allRecords && allRecords.length > 0) {
     enableQlaCard();
@@ -3036,6 +3241,12 @@ function clearQlaData(options = { notify: false }) {
     renderDiagnostics(currentDiagnostics, currentFileName, currentSnapshotName);
   }
 
+  if (activeAnalysisMode === ANALYSIS_MODES.QLA) {
+    activeAnalysisMode = ANALYSIS_MODES.ALL;
+  }
+  updateUploadCardStates();
+  updateWorkspaceClarityUI();
+
   if (options.notify) {
     showToast('QLA data removed.');
   }
@@ -3111,6 +3322,9 @@ async function processQlaFile(file) {
     if (currentDiagnostics) {
       renderDiagnostics(currentDiagnostics, currentFileName, currentSnapshotName);
     }
+
+    updateUploadCardStates();
+    updateWorkspaceClarityUI('qla');
 
     showToast(`Loaded QLA: ${qlaResult.assessmentTitle} (${qlaResult.papers.length} ${qlaResult.papers.length === 1 ? 'paper' : 'papers'})`);
   } catch (err) {
@@ -3562,6 +3776,117 @@ function renderQlaPapersAndSkillsTab() {
       `;
     }
     paperCardsGrid.innerHTML = cardsHtml;
+  }
+
+  // 4b. Render QLA Format & Auto-Adaptation Summary Banner + Prominent Topics Studied Overview Card
+  const formatBannerEl = document.getElementById('qla-format-summary-banner');
+  if (formatBannerEl) {
+    const qDiag = currentQlaData.diagnostics || {};
+    const adaptations = qDiag.adaptations || [];
+    const topicsCount = qDiag.topicsDetectedCount || 0;
+    const totalQuestions = qDiag.totalQuestions || papers.reduce((sum, p) => sum + (p.questions?.length || 0), 0);
+    if (adaptations.length > 0 || topicsCount > 0) {
+      const notesHtml = adaptations.length > 0
+        ? `<ul>${adaptations.map(n => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`
+        : '';
+      formatBannerEl.innerHTML = `
+        <div>
+          <strong>QLA Structure Detected:</strong> ${papers.length} ${papers.length === 1 ? 'paper' : 'papers'} · ${totalQuestions} ${totalQuestions === 1 ? 'question' : 'questions'} · <strong>${topicsCount} ${topicsCount === 1 ? 'topic' : 'topics'} identified</strong>.
+        </div>
+        ${notesHtml}
+      `;
+      formatBannerEl.style.display = 'block';
+    } else {
+      formatBannerEl.style.display = 'none';
+    }
+  }
+
+  const topicsCardEl = document.getElementById('qla-topics-overview-card');
+  const topicsTableEl = document.getElementById('qla-topics-overview-table');
+  const topicsBadgeEl = document.getElementById('qla-topics-overview-badge');
+  if (topicsCardEl && topicsTableEl) {
+    const topicRows = [];
+    for (const paper of papers) {
+      if (qlaTabFilters.tier && qlaTabFilters.tier !== 'ALL' && paper.tier !== qlaTabFilters.tier) continue;
+      const summary = calculateTopicAndAOSummaries(paper, qlaTabFilters);
+      for (const t of summary.topics || []) {
+        topicRows.push({
+          paper: paper.paper,
+          sheetName: paper.sheetName,
+          tier: paper.tier,
+          topic: t.topic,
+          questionCount: t.questionCount,
+          maxMarks: t.maxMarks,
+          avgFacility: t.avgFacility
+        });
+      }
+    }
+
+    if (topicRows.length > 0) {
+      const sortKey = qlaTopicsOverviewSort.key || 'avgFacility';
+      const sortMult = qlaTopicsOverviewSort.dir === 'desc' ? -1 : 1;
+      topicRows.sort((a, b) => {
+        const va = a[sortKey];
+        const vb = b[sortKey];
+        if (va === null || va === undefined) return 1;
+        if (vb === null || vb === undefined) return -1;
+        if (typeof va === 'string') {
+          return va.localeCompare(vb, undefined, { numeric: true, sensitivity: 'base' }) * sortMult;
+        }
+        return (Number(va) - Number(vb)) * sortMult;
+      });
+
+      const strongThresh = qlaQuestionsState.thresholds.strong;
+      const weakThresh = qlaQuestionsState.thresholds.weak;
+      const ind = (k) => (qlaTopicsOverviewSort.key === k ? (qlaTopicsOverviewSort.dir === 'asc' ? '↑' : '↓') : '↕');
+      const cls = (k) => (qlaTopicsOverviewSort.key === k ? 'sortable-col sort-active' : 'sortable-col');
+
+      if (topicsBadgeEl) {
+        topicsBadgeEl.textContent = `${topicRows.length} ${topicRows.length === 1 ? 'topic' : 'topics'}`;
+      }
+
+      topicsTableEl.innerHTML = `
+        <thead>
+          <tr>
+            <th data-qla-topic-sort="topic" class="${cls('topic')}" style="text-align: left;">Topic Studied <span class="sort-indicator">${ind('topic')}</span></th>
+            <th data-qla-topic-sort="paper" class="${cls('paper')}" style="text-align: left;">Paper <span class="sort-indicator">${ind('paper')}</span></th>
+            <th data-qla-topic-sort="questionCount" class="${cls('questionCount')}" style="text-align: right;">Questions <span class="sort-indicator">${ind('questionCount')}</span></th>
+            <th data-qla-topic-sort="maxMarks" class="${cls('maxMarks')}" style="text-align: right;">Max Marks <span class="sort-indicator">${ind('maxMarks')}</span></th>
+            <th data-qla-topic-sort="avgFacility" class="${cls('avgFacility')}" style="text-align: right;">Average Score % <span class="sort-indicator">${ind('avgFacility')}</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${topicRows.map(t => {
+            let band = 'secure';
+            if (t.avgFacility >= strongThresh) band = 'strong';
+            else if (t.avgFacility < weakThresh) band = 'weak';
+            return `
+              <tr>
+                <td style="text-align: left;"><strong>${escapeHtml(t.topic)}</strong></td>
+                <td style="text-align: left;">${escapeHtml(t.paper)}${t.tier && t.tier !== 'All' ? ` (${escapeHtml(t.tier)})` : ''}</td>
+                <td style="text-align: right;">${t.questionCount}</td>
+                <td style="text-align: right;">${t.maxMarks}</td>
+                <td style="text-align: right;"><span class="qla-fac-badge ${band}">${t.avgFacility.toFixed(1)}%</span></td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      `;
+
+      topicsTableEl.querySelectorAll('th[data-qla-topic-sort]').forEach(th => {
+        th.addEventListener('click', () => {
+          const clicked = th.getAttribute('data-qla-topic-sort');
+          qlaTopicsOverviewSort = toggleTableSortState(qlaTopicsOverviewSort, clicked, {
+            textKeys: ['topic', 'paper']
+          });
+          renderQlaPapersAndSkillsTab();
+        });
+      });
+
+      topicsCardEl.style.display = 'block';
+    } else {
+      topicsCardEl.style.display = 'none';
+    }
   }
 
   // 5. Render Class by Paper Comparison Table
@@ -5045,7 +5370,7 @@ function renderQlaStudentsTab() {
       const rowsHtml = report.missedPapersStudents.map((st, idx) => {
         const displayName = getDisplayStudentName(st, isNameHidden, idx + 1);
         const tagsHtml = st.missedPapers.map(p => `
-          <span style="display: inline-block; background: #fee2e2; color: #991b1b; padding: 2px 8px; border-radius: 4px; font-size: 11.5px; font-weight: 600; margin-right: 6px; margin-bottom: 2px;">
+          <span class="qla-missed-paper-tag">
             ${escapeHtml(p)}
           </span>
         `).join('');
@@ -5366,9 +5691,12 @@ async function processFile(file) {
   if (errorEl) errorEl.style.display = 'none';
 
   try {
-    // Clearing snapshot also clears class lists and QLA
+    // Clearing snapshot also clears class lists, QLA, and comparison snapshot
     clearClassLists();
     clearQlaData();
+    clearComparisonSnapshot();
+    ignoredMissingEstimates = false;
+    isDiagnosticsCollapsed = false;
 
     const buffer = await file.arrayBuffer();
     const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
@@ -5382,6 +5710,15 @@ async function processFile(file) {
     }
 
     const parseResult = parseSnapshotSpreadsheet(rawMatrix, file.name);
+
+    primarySnapshot = {
+      fileName: file.name,
+      snapshotName: parseResult.snapshotName,
+      records: parseResult.records,
+      diagnostics: parseResult.diagnostics
+    };
+    activeAnalysisMode = ANALYSIS_MODES.ALL;
+    deckOrder = [];
 
     currentFileName = file.name;
     currentSnapshotName = parseResult.snapshotName;
@@ -5428,13 +5765,17 @@ async function processFile(file) {
     // Render Movement and Class Balance if class lists loaded
     renderMovementAndBalanceSection();
 
-    // Enable QLA Card now that snapshot is loaded
+    // Enable QLA and Snapshot Comparison cards now that snapshot is loaded
     enableQlaCard();
+    enableComparisonCard();
 
     // Hide empty card
     if (emptyCard) {
       emptyCard.style.display = 'none';
     }
+
+    updateUploadCardStates();
+    updateWorkspaceClarityUI('overview');
 
     showToast(`Loaded ${parseResult.records.length} assessment records from ${file.name}`);
   } catch (err) {
@@ -5451,12 +5792,28 @@ async function processFile(file) {
  */
 function updatePrintCoverAndContents() {
   const ukDateToday = formatUKDate(new Date());
-  const includedSections = selectedPdfSections(pdfExportOptions, !!classListsData, !!currentQlaData?.papers?.length);
+  const scope = getCurrentScopeSummary();
+  const includedSections = selectedPdfSections(
+    pdfExportOptions,
+    !!classListsData,
+    !!currentQlaData?.papers?.length,
+    !!comparisonSnapshot
+  );
 
   const coverPeriod = document.getElementById('print-cover-period');
   if (coverPeriod) {
     const groupLabel = activeGrouping === 'new' ? 'New classes (Year 11)' : 'Current classes (Year 10)';
-    coverPeriod.textContent = `Snapshot: ${currentSnapshotName || currentFileName || 'Mock Snapshot'} · Grouping: ${groupLabel}`;
+    coverPeriod.textContent = `${scope.scopeShortBadge} · Active snapshot: ${currentSnapshotName || currentFileName || 'Mock Snapshot'} · Grouping: ${groupLabel}`;
+  }
+
+  const coverScope = document.getElementById('print-cover-scope');
+  if (coverScope) {
+    coverScope.textContent = scope.activeViewLabel;
+  }
+
+  const coverDocs = document.getElementById('print-cover-documents');
+  if (coverDocs) {
+    coverDocs.textContent = scope.loadedDocumentsSummary || (currentFileName || 'Mock Snapshot');
   }
 
   const coverFilters = document.getElementById('print-cover-filters');
@@ -5490,7 +5847,7 @@ function updatePrintCoverAndContents() {
   }
 
   const runningPeriod = document.getElementById('print-running-period');
-  if (runningPeriod) runningPeriod.textContent = currentFileName || 'Mock Snapshot';
+  if (runningPeriod) runningPeriod.textContent = scope.scopeShortBadge || currentFileName || 'Mock Snapshot';
 
   // Update contents list
   const contentsList = document.getElementById('print-contents-list');
@@ -5788,7 +6145,24 @@ function triggerPdfExport() {
   const isLandscape = document.getElementById('pdf-orient-landscape')?.checked;
   pdfExportOptions.orientation = (isLandscape || (pdfExportOptions.movement && classListsData) || (pdfExportOptions.qlaQuestions && currentQlaData?.papers?.length)) ? 'landscape' : 'portrait';
 
-  const { selected, restore: restoreSections } = setPdfSectionVisibility(document, pdfExportOptions, !!classListsData, !!currentQlaData?.papers?.length);
+  const { selected, restore: restoreSections } = setPdfSectionVisibility(
+    document,
+    pdfExportOptions,
+    !!classListsData,
+    !!currentQlaData?.papers?.length,
+    !!comparisonSnapshot
+  );
+
+  // Flatten Card Deck layout during print so every selected section prints cleanly
+  document.body.classList.add('pdf-printing-deck');
+  const savedDisplayMap = new Map();
+  selected.forEach(section => {
+    const el = document.getElementById(section.id);
+    if (el) {
+      savedDisplayMap.set(el, el.style.display);
+      if (el.style.display === 'none') el.style.display = 'block';
+    }
+  });
 
   const diagnostics = document.getElementById('diagnostics-panel');
   const main = document.getElementById('dashboard-content');
@@ -5827,6 +6201,11 @@ function triggerPdfExport() {
       .forEach(section => document.getElementById(section.id)?.replaceChildren());
     if (diagnosticsMarker.parentNode) diagnosticsMarker.replaceWith(diagnostics);
     restoreSections();
+    savedDisplayMap.forEach((prevDisplay, el) => {
+      el.style.display = prevDisplay;
+    });
+    document.body.classList.remove('pdf-printing-deck');
+    syncAndRenderCardDeck();
   };
   window.addEventListener('afterprint', cleanup, { once: true });
 
@@ -5848,16 +6227,39 @@ async function triggerPptxExport() {
   if (errorMsg) errorMsg.style.display = 'none';
 
   pptxExportOptions.headlines = !!document.getElementById('pptx-opt-headlines')?.checked;
+  pptxExportOptions.overview = !!document.getElementById('pptx-opt-overview')?.checked;
+  pptxExportOptions.comparison = !!document.getElementById('pptx-opt-comparison')?.checked;
+  pptxExportOptions.suggested = !!document.getElementById('pptx-opt-suggested')?.checked;
+  pptxExportOptions.distance = !!document.getElementById('pptx-opt-distance')?.checked;
+  pptxExportOptions.groups = !!document.getElementById('pptx-opt-groups')?.checked;
+  pptxExportOptions.movement = !!document.getElementById('pptx-opt-movement')?.checked;
+  pptxExportOptions.qlaTop = !!document.getElementById('pptx-opt-qlaTop')?.checked;
+  pptxExportOptions.qlaPapers = !!document.getElementById('pptx-opt-qlaPapers')?.checked;
+  pptxExportOptions.qlaQuestions = !!document.getElementById('pptx-opt-qlaQuestions')?.checked;
+  pptxExportOptions.qlaClasses = !!document.getElementById('pptx-opt-qlaClasses')?.checked;
+  pptxExportOptions.qlaStudents = !!document.getElementById('pptx-opt-qlaStudents')?.checked;
   pptxExportOptions.hideNames = !!document.getElementById('pptx-opt-hide-names')?.checked || isNameHidden;
 
   try {
     const activeRecords = getActiveRecords();
+    const scope = getCurrentScopeSummary();
+    let comparisonData = null;
+    if (comparisonSnapshot && primarySnapshot) {
+      const { baseline, current } = getComparisonEndpoints();
+      comparisonData = computeSnapshotComparison(baseline, current, {
+        activeGrouping: comparisonOrderSwapped ? 'current' : activeGrouping
+      });
+    }
+
     const fileName = await exportPowerPointPresentation({
       filteredRecords: activeRecords,
       allRecords: activeRecords,
       distanceRecords: filterDistanceRecords(activeRecords, distFilters),
       rawSnapshotRecords: allRecords,
       classListsData,
+      comparisonData,
+      analysisScopeLabel: scope.activeViewLabel,
+      loadedDocumentsSummary: scope.loadedDocumentsSummary,
       qlaPapers: currentQlaData?.papers || null,
       qlaAssessmentTitle: currentQlaData?.assessmentTitle || '',
       qlaFilters: qlaTabFilters,
@@ -5885,6 +6287,19 @@ async function triggerPptxExport() {
  * Initialize all event listeners and components
  */
 export function initApp() {
+  // Toggle diagnostics panel
+  const btnToggleDiagnostics = document.getElementById('btn-toggle-diagnostics');
+  if (btnToggleDiagnostics) {
+    btnToggleDiagnostics.addEventListener('click', () => {
+      isDiagnosticsCollapsed = !isDiagnosticsCollapsed;
+      const content = document.getElementById('diagnostics-content');
+      if (content) {
+        content.style.display = isDiagnosticsCollapsed ? 'none' : 'block';
+      }
+      btnToggleDiagnostics.textContent = isDiagnosticsCollapsed ? 'Show diagnostics' : 'Hide diagnostics';
+    });
+  }
+
   // 1. Initial Authentication Check
   checkAuth();
 
@@ -5966,10 +6381,18 @@ export function initApp() {
 
   if (btnExportPdf && exportPdfModal) {
     btnExportPdf.addEventListener('click', () => {
+      const comparisonOption = document.getElementById('pdf-comparison-option');
+      if (comparisonOption) comparisonOption.style.display = comparisonSnapshot ? 'flex' : 'none';
       const movementOption = document.getElementById('pdf-movement-option');
       if (movementOption) movementOption.style.display = classListsData ? 'flex' : 'none';
       const qlaOptions = document.getElementById('pdf-qla-options');
       if (qlaOptions) qlaOptions.style.display = currentQlaData?.papers?.length ? 'block' : 'none';
+      const scopeNote = document.getElementById('pdf-export-scope-note');
+      if (scopeNote && primarySnapshot) {
+        const scope = getCurrentScopeSummary();
+        scopeNote.textContent = `${scope.activeViewLabel} · Documents: ${scope.loadedDocumentsSummary}`;
+        scopeNote.style.display = 'block';
+      }
       const qlaClassPicker = document.getElementById('pdf-qla-class-picker');
       if (qlaClassPicker && currentQlaData?.papers?.length) {
         const choice = qlaClassPicker.value;
@@ -6022,6 +6445,20 @@ export function initApp() {
 
   if (btnExportPptx && exportPptxModal) {
     btnExportPptx.addEventListener('click', () => {
+      const comparisonOption = document.getElementById('pptx-comparison-option');
+      if (comparisonOption) comparisonOption.style.display = comparisonSnapshot ? 'flex' : 'none';
+      const movementOption = document.getElementById('pptx-movement-option');
+      if (movementOption) movementOption.style.display = classListsData ? 'flex' : 'none';
+      const qlaOptions = document.getElementById('pptx-qla-options');
+      if (qlaOptions) qlaOptions.style.display = currentQlaData?.papers?.length ? 'flex' : 'none';
+      const scopeNote = document.getElementById('pptx-export-scope-note');
+      if (scopeNote && primarySnapshot) {
+        const scope = getCurrentScopeSummary();
+        scopeNote.textContent = `${scope.activeViewLabel} · Documents: ${scope.loadedDocumentsSummary}`;
+        scopeNote.style.display = 'block';
+      }
+      const error = document.getElementById('export-pptx-error-msg');
+      if (error) error.style.display = 'none';
       exportPptxModal.style.display = 'flex';
     });
   }
@@ -6035,14 +6472,14 @@ export function initApp() {
 
   if (btnPptxSelectAll) {
     btnPptxSelectAll.addEventListener('click', () => {
-      const cbs = exportPptxModal?.querySelectorAll('input[type="checkbox"]');
+      const cbs = exportPptxModal?.querySelectorAll('.pptx-sections-checkbox-grid input[type="checkbox"]');
       cbs?.forEach(cb => { cb.checked = true; });
     });
   }
 
   if (btnPptxSelectNone) {
     btnPptxSelectNone.addEventListener('click', () => {
-      const cbs = exportPptxModal?.querySelectorAll('input[type="checkbox"]');
+      const cbs = exportPptxModal?.querySelectorAll('.pptx-sections-checkbox-grid input[type="checkbox"]');
       cbs?.forEach(cb => { cb.checked = false; });
     });
   }
@@ -6154,6 +6591,7 @@ export function initApp() {
       }
       updateHideNamesButtons();
       renderOverviewSection();
+      renderSnapshotComparisonSection(false);
       renderDistanceSection(false);
       renderStudentGroupsSection(false);
       renderMovementAndBalanceSection();
@@ -6181,6 +6619,7 @@ export function initApp() {
       }
       updateHideNamesButtons();
       renderOverviewSection();
+      renderSnapshotComparisonSection(false);
       renderDistanceSection(false);
       renderStudentGroupsSection(false);
       renderMovementAndBalanceSection();
@@ -6333,6 +6772,12 @@ export function initApp() {
   // 11. QLA Upload & Tabs Controls
   initQlaHandlers();
 
+  // 11b. Snapshot Comparison Controls
+  initSnapshotComparisonHandlers();
+
+  // 11c. Redo, Analysis Mode Switcher, and Card Deck Controls
+  initWorkspaceAndDeckHandlers();
+
   // 12. QLA Actions Controls
   const btnCopyActionsEmail = document.getElementById('btn-copy-qla-actions-email');
   if (btnCopyActionsEmail) {
@@ -6456,5 +6901,1324 @@ export {
   qlaClassesState,
   qlaStudentsState,
   qlaActionsState,
-  getDisplayStudentName
+  getDisplayStudentName,
+  enableComparisonCard,
+  disableComparisonCard,
+  clearComparisonSnapshot,
+  processComparisonFile,
+  renderSnapshotComparisonSection,
+  initSnapshotComparisonHandlers,
+  comparisonState,
+  resetAllFiles,
+  setAnalysisMode,
+  cycleDeck,
+  jumpToDeckCard,
+  toggleDeckLayout
 };
+
+/**
+ * -------------------------------------------------------------
+ * SNAPSHOT COMPARISON UI & UPLOAD HANDLERS
+ * -------------------------------------------------------------
+ */
+
+function enableComparisonCard() {
+  const panel = document.getElementById('panel-snapshot-comparison');
+  const note = document.getElementById('comparison-disabled-note');
+  const input = document.getElementById('comparison-file-input');
+  const btn = document.getElementById('btn-browse-comparison');
+
+  if (panel) panel.classList.remove('disabled');
+  if (note) note.style.display = 'none';
+  if (input) input.disabled = false;
+  if (btn) btn.disabled = false;
+}
+
+function disableComparisonCard() {
+  const panel = document.getElementById('panel-snapshot-comparison');
+  const note = document.getElementById('comparison-disabled-note');
+  const input = document.getElementById('comparison-file-input');
+  const btn = document.getElementById('btn-browse-comparison');
+
+  if (panel) panel.classList.add('disabled');
+  if (note) note.style.display = 'inline-block';
+  if (input) input.disabled = true;
+  if (btn) btn.disabled = true;
+}
+
+function clearComparisonSnapshot(options = {}) {
+  comparisonSnapshot = null;
+  comparisonOrderSwapped = false;
+  comparisonState.filters = {
+    className: 'ALL',
+    movement: 'ALL',
+    sen: 'ALL',
+    disadvantaged: 'ALL'
+  };
+  comparisonState.sortBy = 'gain-desc';
+  comparisonState.classSortKey = 'avgGradeDelta';
+  comparisonState.classSortDir = 'desc';
+
+  const fileInput = document.getElementById('comparison-file-input');
+  if (fileInput) fileInput.value = '';
+
+  const loadedInfo = document.getElementById('comparison-loaded-info');
+  const btnContainer = document.getElementById('comparison-upload-btn-container');
+  const subText = document.getElementById('comparison-sub-text');
+  const errorEl = document.getElementById('comparison-upload-error');
+  const section = document.getElementById('section-snapshot-comparison');
+
+  if (loadedInfo) loadedInfo.style.display = 'none';
+  if (btnContainer) btnContainer.style.display = 'flex';
+  if (subText) subText.style.display = 'block';
+  if (errorEl) errorEl.style.display = 'none';
+  if (section) section.style.display = 'none';
+
+  if (allRecords && allRecords.length > 0) {
+    enableComparisonCard();
+  } else {
+    disableComparisonCard();
+  }
+
+  if (activeAnalysisMode === ANALYSIS_MODES.SNAPSHOT_2 || activeAnalysisMode === ANALYSIS_MODES.COMPARISON) {
+    activeAnalysisMode = ANALYSIS_MODES.ALL;
+    syncActiveSingleSnapshotToGlobals();
+    if (primarySnapshot) {
+      renderDiagnostics(currentDiagnostics, currentFileName, currentSnapshotName);
+      renderOverviewSection();
+      renderDistanceSection(true);
+      renderStudentGroupsSection(true);
+    }
+  }
+  updateUploadCardStates();
+  updateWorkspaceClarityUI();
+
+  if (options.notify) {
+    showToast('Comparison snapshot removed.');
+  }
+}
+
+function renderDeltaBadgeHtml(val, decimals = 1, suffix = '', invertGood = false) {
+  if (val === null || val === undefined || isNaN(val)) {
+    return `<span class="comparison-delta-badge comparison-delta-neutral">N/A</span>`;
+  }
+  const formatted = formatDelta(val, decimals, suffix);
+  const rounded = decimals === 2 ? Math.round(val * 100) / 100 : Math.round(val * 10) / 10;
+  let cls = 'comparison-delta-neutral';
+  if (rounded > 0) cls = invertGood ? 'comparison-delta-negative' : 'comparison-delta-positive';
+  else if (rounded < 0) cls = invertGood ? 'comparison-delta-positive' : 'comparison-delta-negative';
+  return `<span class="comparison-delta-badge ${cls}">${escapeHtml(formatted)}</span>`;
+}
+
+function getComparisonEndpoints() {
+  const basePrimary = primarySnapshot || {
+    snapshotName: currentSnapshotName,
+    fileName: currentFileName,
+    records: allRecords
+  };
+  let primaryRecs = basePrimary.records || [];
+  if (activeGrouping === 'new' && classListsData) {
+    const matched = primaryRecs
+      .filter(r => r.hasNewClass && r.newClassName)
+      .map(r => ({
+        ...r,
+        activeClass: r.newClassName,
+        className: r.newClassName,
+        rawClass: r.rawNewClassName || r.newClassName
+      }));
+    const newOnly = (classListsData.inNewClassesNoMockResult || []).map(r => ({
+      ...r,
+      activeClass: r.newClassName,
+      className: r.newClassName,
+      rawClass: r.rawNewClassName || r.newClassName
+    }));
+    primaryRecs = [...matched, ...newOnly];
+  } else {
+    primaryRecs = primaryRecs.map(r => ({ ...r, activeClass: r.className }));
+  }
+
+  const activeSnap = {
+    label: basePrimary.snapshotName || basePrimary.fileName || 'Current data',
+    fileName: basePrimary.fileName || '',
+    records: primaryRecs
+  };
+  const secondSnap = {
+    label: comparisonSnapshot.snapshotName || comparisonSnapshot.fileName || 'Older data (Baseline)',
+    fileName: comparisonSnapshot.fileName || '',
+    records: comparisonSnapshot.records
+  };
+  if (comparisonOrderSwapped) {
+    return { baseline: activeSnap, current: secondSnap };
+  }
+  return { baseline: secondSnap, current: activeSnap };
+}
+
+function updateComparisonCardLoaded(comparisonResult) {
+  const loadedInfo = document.getElementById('comparison-loaded-info');
+  const btnContainer = document.getElementById('comparison-upload-btn-container');
+  const subText = document.getElementById('comparison-sub-text');
+  const titleEl = document.getElementById('comparison-snapshot-title');
+  const badgeEl = document.getElementById('comparison-matched-badge');
+
+  if (titleEl) {
+    titleEl.textContent = comparisonSnapshot.snapshotName || comparisonSnapshot.fileName;
+  }
+  if (badgeEl) {
+    const { matchedCount, bothSatCount } = comparisonResult.meta;
+    badgeEl.textContent = `${matchedCount} matched (${bothSatCount} sat both)`;
+  }
+  if (loadedInfo) loadedInfo.style.display = 'block';
+  if (btnContainer) btnContainer.style.display = 'none';
+  if (subText) subText.style.display = 'none';
+}
+
+async function processComparisonFile(file) {
+  if (!allRecords || allRecords.length === 0) {
+    showToast('Upload the snapshot first.');
+    return;
+  }
+
+  const errorEl = document.getElementById('comparison-upload-error');
+  if (errorEl) errorEl.style.display = 'none';
+
+  try {
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+    const firstSheetName = workbook.SheetNames[0];
+    const sheet = workbook.Sheets[firstSheetName];
+    const rawMatrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+
+    if (!rawMatrix || rawMatrix.length === 0) {
+      throw new Error('The comparison spreadsheet appears to be empty or contains no readable rows.');
+    }
+
+    const parseResult = parseSnapshotSpreadsheet(rawMatrix, file.name);
+
+    comparisonSnapshot = {
+      fileName: file.name,
+      snapshotName: parseResult.snapshotName,
+      records: parseResult.records,
+      diagnostics: parseResult.diagnostics
+    };
+    comparisonOrderSwapped = false;
+
+    const comparisonResult = renderSnapshotComparisonSection(true);
+    if (comparisonResult) {
+      updateComparisonCardLoaded(comparisonResult);
+      updateUploadCardStates();
+      updateWorkspaceClarityUI('comparison');
+      showToast(
+        `Loaded comparison snapshot: ${parseResult.records.length} records (${comparisonResult.meta.matchedCount} matched).`
+      );
+    }
+  } catch (err) {
+    console.error('Comparison snapshot parsing error:', err);
+    if (errorEl) {
+      errorEl.textContent = `Error reading comparison file: ${err.message}`;
+      errorEl.style.display = 'block';
+    }
+  }
+}
+
+function renderSnapshotComparisonSection(rebuildClassSelect = true) {
+  const section = document.getElementById('section-snapshot-comparison');
+  if (!section) return null;
+
+  if (!comparisonSnapshot || !allRecords || allRecords.length === 0) {
+    section.style.display = 'none';
+    return null;
+  }
+
+  const { baseline, current } = getComparisonEndpoints();
+  const data = computeSnapshotComparison(baseline, current, {
+    activeGrouping: comparisonOrderSwapped ? 'current' : activeGrouping
+  });
+
+  section.style.display = 'block';
+
+  // 1. Endpoint labels
+  const baselineLabelEl = document.getElementById('comparison-baseline-label');
+  const currentLabelEl = document.getElementById('comparison-current-label');
+  if (baselineLabelEl) baselineLabelEl.textContent = data.meta.baselineLabel;
+  if (currentLabelEl) currentLabelEl.textContent = data.meta.currentLabel;
+
+  // 2. Meta strip
+  const metaStrip = document.getElementById('comparison-meta-strip');
+  if (metaStrip) {
+    metaStrip.innerHTML = `
+      <span class="comparison-meta-chip"><strong>${data.meta.matchedCount}</strong> matched students</span>
+      <span class="comparison-meta-chip"><strong>${data.meta.bothSatCount}</strong> sat both assessments</span>
+      ${data.meta.absentOneOrBothCount > 0 ? `<span class="comparison-meta-chip"><strong>${data.meta.absentOneOrBothCount}</strong> absent in one or both</span>` : ''}
+      ${data.meta.classMovesCount > 0 ? `<span class="comparison-meta-chip"><strong>${data.meta.classMovesCount}</strong> changed class</span>` : ''}
+      ${data.meta.baselineOnlyCount > 0 ? `<span class="comparison-meta-chip"><strong>${data.meta.baselineOnlyCount}</strong> baseline only</span>` : ''}
+      ${data.meta.currentOnlyCount > 0 ? `<span class="comparison-meta-chip"><strong>${data.meta.currentOnlyCount}</strong> current only</span>` : ''}
+    `;
+  }
+
+  // 3. Headline KPI Cards (matched cohort)
+  const kpiContainer = document.getElementById('comparison-headline-cards');
+  const m = data.cohort.matched;
+  if (kpiContainer) {
+    const tooFewNote = m.tooFew
+      ? `<div class="comparison-kpi-pair">Too few matched students (&lt;5) for cohort averages</div>`
+      : '';
+    kpiContainer.innerHTML = `
+      <div class="overview-stat-card">
+        <div class="overview-stat-title">Matched (Sat Both)</div>
+        <div class="overview-stat-val">${m.bothSatCount}</div>
+        <div class="overview-stat-sub">of ${data.meta.matchedCount} matched students</div>
+      </div>
+
+      <div class="overview-stat-card">
+        <div class="overview-stat-title">Average Grade Change</div>
+        <div class="overview-stat-val">${m.tooFew ? '—' : renderDeltaBadgeHtml(m.deltas.averageGrade, 1)}</div>
+        ${tooFewNote || `<div class="comparison-kpi-pair">${m.baseline.averageGrade !== null ? m.baseline.averageGrade.toFixed(1) : 'N/A'} → ${m.current.averageGrade !== null ? m.current.averageGrade.toFixed(1) : 'N/A'} pts</div>`}
+      </div>
+
+      <div class="overview-stat-card">
+        <div class="overview-stat-title">% Grade 5+ Change</div>
+        <div class="overview-stat-val">${m.tooFew ? '—' : renderDeltaBadgeHtml(m.deltas.pct5Plus, 1, ' pp')}</div>
+        ${tooFewNote || `<div class="comparison-kpi-pair">${formatPct(m.baseline.pct5Plus)} → ${formatPct(m.current.pct5Plus)}</div>`}
+      </div>
+
+      <div class="overview-stat-card">
+        <div class="overview-stat-title">% Grade 4+ Change</div>
+        <div class="overview-stat-val">${m.tooFew ? '—' : renderDeltaBadgeHtml(m.deltas.pct4Plus, 1, ' pp')}</div>
+        ${tooFewNote || `<div class="comparison-kpi-pair">${formatPct(m.baseline.pct4Plus)} → ${formatPct(m.current.pct4Plus)}</div>`}
+      </div>
+
+      <div class="overview-stat-card">
+        <div class="overview-stat-title">% Grade 7+ Change</div>
+        <div class="overview-stat-val">${m.tooFew ? '—' : renderDeltaBadgeHtml(m.deltas.pct7Plus, 1, ' pp')}</div>
+        ${tooFewNote || `<div class="comparison-kpi-pair">${formatPct(m.baseline.pct7Plus)} → ${formatPct(m.current.pct7Plus)}</div>`}
+      </div>
+
+      <div class="overview-stat-card">
+        <div class="overview-stat-title">Improved / Declined</div>
+        <div class="overview-stat-val" style="font-size: 20px;">
+          <span class="comparison-split-up">${m.improvedCount}↑</span>
+          <span class="comparison-split-same"> / ${m.maintainedCount}= / </span>
+          <span class="comparison-split-down">${m.declinedCount}↓</span>
+        </div>
+        <div class="comparison-kpi-pair">${m.bothSatCount > 0 ? `${m.pctImproved.toFixed(1)}% improved · ${m.pctDeclined.toFixed(1)}% declined` : 'No paired results'}</div>
+      </div>
+
+      <div class="overview-stat-card">
+        <div class="overview-stat-title">Avg Progress Change</div>
+        <div class="overview-stat-val">${m.tooFew ? '—' : renderDeltaBadgeHtml(m.deltas.averageProgress, 2)}</div>
+        ${tooFewNote || `<div class="comparison-kpi-pair">${formatProgress(m.baseline.averageProgress)} → ${formatProgress(m.current.averageProgress)}</div>`}
+      </div>
+    `;
+  }
+
+  // 4. Grade Change Distribution Bars
+  const distContainer = document.getElementById('comparison-change-dist-bars');
+  if (distContainer) {
+    if (m.bothSatCount === 0) {
+      distContainer.innerHTML = `<div style="color: var(--text-muted); font-size: 13px; padding: 12px 0;">No matched students with results in both snapshots.</div>`;
+    } else {
+      const maxBucketCount = Math.max(1, ...data.cohort.changeDistribution.map(b => b.count));
+      distContainer.innerHTML = data.cohort.changeDistribution
+        .map(b => {
+          const widthPct = Math.round((b.count / maxBucketCount) * 100);
+          return `
+            <div class="comparison-dist-row">
+              <div class="comparison-dist-label">${escapeHtml(b.label)}</div>
+              <div class="comparison-dist-track">
+                <div class="comparison-dist-fill tone-${b.tone}" style="width: ${widthPct}%;"></div>
+              </div>
+              <div class="comparison-dist-val">${b.count} (${b.pct.toFixed(1)}%)</div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
+
+  // 5. Threshold Crossings Grid
+  const thresholdsContainer = document.getElementById('comparison-thresholds-grid');
+  if (thresholdsContainer) {
+    const t = data.cohort.thresholds;
+    thresholdsContainer.innerHTML = `
+      <div class="comparison-threshold-card threshold-up">
+        <div class="comparison-threshold-label">Newly reached Grade 5+</div>
+        <div class="comparison-threshold-value">${t.newlyReached5Plus}</div>
+        <div class="comparison-threshold-sub">Moved from below 5 to 5 or above</div>
+      </div>
+      <div class="comparison-threshold-card threshold-down">
+        <div class="comparison-threshold-label">Dropped below Grade 5</div>
+        <div class="comparison-threshold-value">${t.droppedBelow5}</div>
+        <div class="comparison-threshold-sub">Moved from 5+ to below 5</div>
+      </div>
+      <div class="comparison-threshold-card threshold-up">
+        <div class="comparison-threshold-label">Newly reached Grade 4+</div>
+        <div class="comparison-threshold-value">${t.newlyReached4Plus}</div>
+        <div class="comparison-threshold-sub">Standard pass benchmark gained</div>
+      </div>
+      <div class="comparison-threshold-card threshold-down">
+        <div class="comparison-threshold-label">Dropped below Grade 4</div>
+        <div class="comparison-threshold-value">${t.droppedBelow4}</div>
+        <div class="comparison-threshold-sub">Standard pass benchmark lost</div>
+      </div>
+      <div class="comparison-threshold-card threshold-up">
+        <div class="comparison-threshold-label">Newly reached Grade 7+</div>
+        <div class="comparison-threshold-value">${t.newlyReached7Plus}</div>
+        <div class="comparison-threshold-sub">Top grade benchmark gained</div>
+      </div>
+      <div class="comparison-threshold-card threshold-down">
+        <div class="comparison-threshold-label">Dropped below Grade 7</div>
+        <div class="comparison-threshold-value">${t.droppedBelow7}</div>
+        <div class="comparison-threshold-sub">Moved from 7+ to below 7</div>
+      </div>
+    `;
+  }
+
+  // 6. Class Progress Comparison Table
+  const classBody = document.getElementById('comparison-class-table-body');
+  if (classBody) {
+    const sortedClasses = sortComparisonClasses(
+      data.classes,
+      comparisonState.classSortKey,
+      comparisonState.classSortDir
+    );
+
+    const rowsHtml = sortedClasses
+      .map(c => {
+        const smallNote = c.tooFew
+          ? `<span style="color: var(--text-muted); font-size: 11.5px;">Too few (&lt;5)</span>`
+          : null;
+        return `
+          <tr>
+            <td><strong>${escapeHtml(c.className)}</strong></td>
+            <td>${c.bothSatCount} <span style="color: var(--text-muted); font-size: 11.5px;">/ ${c.matchedCount}</span></td>
+            <td>${smallNote || (c.baselineAvgGrade !== null ? c.baselineAvgGrade.toFixed(1) : 'N/A')}</td>
+            <td>${smallNote || (c.currentAvgGrade !== null ? c.currentAvgGrade.toFixed(1) : 'N/A')}</td>
+            <td>${smallNote || renderDeltaBadgeHtml(c.avgGradeDelta, 1)}</td>
+            <td>${smallNote || formatPct(c.baselinePct5Plus)}</td>
+            <td>${smallNote || formatPct(c.currentPct5Plus)}</td>
+            <td>${smallNote || renderDeltaBadgeHtml(c.pct5PlusDelta, 1, ' pp')}</td>
+            <td>
+              <span class="comparison-split-counts">
+                <span class="comparison-split-up">${c.improvedCount}↑</span>
+                <span class="comparison-split-same">${c.maintainedCount}=</span>
+                <span class="comparison-split-down">${c.declinedCount}↓</span>
+              </span>
+            </td>
+            <td>${smallNote || renderDeltaBadgeHtml(c.avgProgressDelta, 2)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const cohortSmall = m.tooFew
+      ? `<span style="color: var(--text-muted); font-size: 11.5px;">Too few (&lt;5)</span>`
+      : null;
+
+    const summaryRow = `
+      <tr class="comparison-cohort-summary-row">
+        <td>Matched Cohort Total</td>
+        <td>${m.bothSatCount} <span style="color: var(--text-muted); font-size: 11.5px;">/ ${m.matchedCount}</span></td>
+        <td>${cohortSmall || (m.baseline.averageGrade !== null ? m.baseline.averageGrade.toFixed(1) : 'N/A')}</td>
+        <td>${cohortSmall || (m.current.averageGrade !== null ? m.current.averageGrade.toFixed(1) : 'N/A')}</td>
+        <td>${cohortSmall || renderDeltaBadgeHtml(m.deltas.averageGrade, 1)}</td>
+        <td>${cohortSmall || formatPct(m.baseline.pct5Plus)}</td>
+        <td>${cohortSmall || formatPct(m.current.pct5Plus)}</td>
+        <td>${cohortSmall || renderDeltaBadgeHtml(m.deltas.pct5Plus, 1, ' pp')}</td>
+        <td>
+          <span class="comparison-split-counts">
+            <span class="comparison-split-up">${m.improvedCount}↑</span>
+            <span class="comparison-split-same">${m.maintainedCount}=</span>
+            <span class="comparison-split-down">${m.declinedCount}↓</span>
+          </span>
+        </td>
+        <td>${cohortSmall || renderDeltaBadgeHtml(m.deltas.averageProgress, 2)}</td>
+      </tr>
+    `;
+
+    classBody.innerHTML = sortedClasses.length > 0
+      ? rowsHtml + summaryRow
+      : `<tr><td colspan="10" style="text-align: center; color: var(--text-muted); padding: 18px;">No matched students found between the two snapshots.</td></tr>`;
+  }
+
+  // 7. Student Groups Progress Comparison Table
+  const groupsBody = document.getElementById('comparison-groups-table-body');
+  if (groupsBody) {
+    const groupRows = [];
+    for (const cat of data.groups) {
+      groupRows.push(
+        `<tr class="comparison-group-category-row"><td colspan="9">${escapeHtml(cat.category)}</td></tr>`
+      );
+      for (const g of cat.groups) {
+        const smallNote = g.tooFew
+          ? `<span style="color: var(--text-muted); font-size: 11.5px;">Too few (&lt;5)</span>`
+          : null;
+        groupRows.push(`
+          <tr>
+            <td><strong>${escapeHtml(g.name)}</strong></td>
+            <td>${g.bothSatCount} <span style="color: var(--text-muted); font-size: 11.5px;">/ ${g.matchedCount}</span></td>
+            <td>${smallNote || (g.baselineAvgGrade !== null ? g.baselineAvgGrade.toFixed(1) : 'N/A')}</td>
+            <td>${smallNote || (g.currentAvgGrade !== null ? g.currentAvgGrade.toFixed(1) : 'N/A')}</td>
+            <td>${smallNote || renderDeltaBadgeHtml(g.avgGradeDelta, 1)}</td>
+            <td>${smallNote || formatPct(g.baselinePct5Plus)}</td>
+            <td>${smallNote || formatPct(g.currentPct5Plus)}</td>
+            <td>${smallNote || renderDeltaBadgeHtml(g.pct5PlusDelta, 1, ' pp')}</td>
+            <td>${smallNote || `${g.pctImproved.toFixed(1)}%`}</td>
+          </tr>
+        `);
+      }
+    }
+    groupsBody.innerHTML = groupRows.join('');
+  }
+
+  // 8. Populate Class filter dropdown for Individual Student Progress
+  const classSelect = document.getElementById('comp-filter-class');
+  if (classSelect && rebuildClassSelect) {
+    const prev = comparisonState.filters.className;
+    const uniqueClasses = Array.from(new Set(data.students.map(s => s.currentClass || 'Unassigned')))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    let optHtml = '<option value="ALL">All classes</option>';
+    uniqueClasses.forEach(c => {
+      optHtml += `<option value="${escapeHtml(c)}" ${c === prev ? 'selected' : ''}>${escapeHtml(c)}</option>`;
+    });
+    classSelect.innerHTML = optHtml;
+    if (uniqueClasses.includes(prev)) {
+      classSelect.value = prev;
+    } else {
+      classSelect.value = 'ALL';
+      comparisonState.filters.className = 'ALL';
+    }
+  }
+
+  // 9. Individual Student Progress Table
+  const filteredStudents = filterComparisonStudents(data.students, comparisonState.filters);
+  const sortedStudents = sortComparisonStudents(filteredStudents, comparisonState.sortBy);
+
+  const countBadge = document.getElementById('comparison-students-count-badge');
+  if (countBadge) {
+    countBadge.textContent = `${sortedStudents.length} ${sortedStudents.length === 1 ? 'student' : 'students'}`;
+  }
+
+  const studentsBody = document.getElementById('comparison-students-table-body');
+  if (studentsBody) {
+    if (sortedStudents.length === 0) {
+      studentsBody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 18px;">No matched students match the current filters.</td></tr>`;
+    } else {
+      studentsBody.innerHTML = sortedStudents
+        .map((st, idx) => {
+          const displayName = getDisplayStudentName(st, isNameHidden, idx + 1);
+          const notes = [];
+          if (st.crossedGrade5 === 'up') notes.push('<span class="comparison-note-tag comparison-note-up">Reached 5+</span>');
+          if (st.crossedGrade5 === 'down') notes.push('<span class="comparison-note-tag comparison-note-down">Dropped below 5</span>');
+          if (st.crossedGrade7 === 'up') notes.push('<span class="comparison-note-tag comparison-note-up">Reached 7+</span>');
+          if (st.classChanged) notes.push('<span class="comparison-note-tag comparison-note-info">Moved class</span>');
+          if (!st.bothSat) notes.push('<span class="comparison-note-tag comparison-note-info">Incomplete pair</span>');
+
+          const progShift =
+            st.progressChange !== null
+              ? renderDeltaBadgeHtml(st.progressChange, 2)
+              : `<span style="color: var(--text-muted);">N/A</span>`;
+
+          return `
+            <tr>
+              <td><strong>${escapeHtml(displayName)}</strong></td>
+              <td>${escapeHtml(st.baselineClass)}</td>
+              <td>${escapeHtml(st.currentClass)}</td>
+              <td>${escapeHtml(st.baselineResult)}</td>
+              <td>${escapeHtml(st.currentResult)}</td>
+              <td>${st.bothSat ? renderDeltaBadgeHtml(st.gradeChange, 1) : '<span class="comparison-delta-badge comparison-delta-neutral">Not sat</span>'}</td>
+              <td>${progShift}</td>
+              <td>${notes.join('') || '<span style="color: var(--text-muted);">—</span>'}</td>
+            </tr>
+          `;
+        })
+        .join('');
+    }
+  }
+
+  // 10. Unmatched Students Accordion
+  const unmatchedDetails = document.getElementById('comparison-unmatched-details');
+  const unmatchedSummary = document.getElementById('comparison-unmatched-summary');
+  const unmatchedBody = document.getElementById('comparison-unmatched-body');
+  const totalUnmatched = data.baselineOnly.length + data.currentOnly.length;
+
+  if (unmatchedDetails && unmatchedSummary && unmatchedBody) {
+    if (totalUnmatched === 0) {
+      unmatchedDetails.style.display = 'none';
+    } else {
+      unmatchedDetails.style.display = 'block';
+      unmatchedSummary.textContent = `Unmatched students (${totalUnmatched} present in only one snapshot)`;
+
+      const baseItems = data.baselineOnly.length > 0
+        ? data.baselineOnly
+            .map((s, idx) => `<li><strong>${escapeHtml(getDisplayStudentName(s, isNameHidden, idx + 1))}</strong> · ${escapeHtml(s.className)} (${escapeHtml(s.displayResult || s.result)})</li>`)
+            .join('')
+        : '<li>None</li>';
+
+      const currItems = data.currentOnly.length > 0
+        ? data.currentOnly
+            .map((s, idx) => `<li><strong>${escapeHtml(getDisplayStudentName(s, isNameHidden, idx + 1))}</strong> · ${escapeHtml(s.className)} (${escapeHtml(s.displayResult || s.result)})</li>`)
+            .join('')
+        : '<li>None</li>';
+
+      unmatchedBody.innerHTML = `
+        <div class="comparison-unmatched-col">
+          <h4>Only in Baseline: ${escapeHtml(data.meta.baselineLabel)} (${data.baselineOnly.length})</h4>
+          <ul class="comparison-unmatched-list">${baseItems}</ul>
+        </div>
+        <div class="comparison-unmatched-col">
+          <h4>Only in Current: ${escapeHtml(data.meta.currentLabel)} (${data.currentOnly.length})</h4>
+          <ul class="comparison-unmatched-list">${currItems}</ul>
+        </div>
+      `;
+    }
+  }
+
+  return data;
+}
+
+function initSnapshotComparisonHandlers() {
+  const panel = document.getElementById('panel-snapshot-comparison');
+  const fileInput = document.getElementById('comparison-file-input');
+  const browseBtn = document.getElementById('btn-browse-comparison');
+  const replaceBtn = document.getElementById('btn-replace-comparison');
+  const removeBtn = document.getElementById('btn-remove-comparison');
+  const swapBtn = document.getElementById('btn-swap-comparison-order');
+
+  if (browseBtn && fileInput) {
+    browseBtn.addEventListener('click', () => {
+      if (!fileInput.disabled) fileInput.click();
+    });
+  }
+
+  if (replaceBtn && fileInput) {
+    replaceBtn.addEventListener('click', () => {
+      fileInput.value = '';
+      if (!fileInput.disabled) fileInput.click();
+    });
+  }
+
+  if (fileInput) {
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (file) processComparisonFile(file);
+    });
+  }
+
+  if (panel) {
+    panel.addEventListener('dragover', (e) => {
+      if (panel.classList.contains('disabled')) return;
+      e.preventDefault();
+      panel.classList.add('drag-over');
+    });
+
+    panel.addEventListener('dragleave', () => {
+      panel.classList.remove('drag-over');
+    });
+
+    panel.addEventListener('drop', (e) => {
+      if (panel.classList.contains('disabled')) return;
+      e.preventDefault();
+      panel.classList.remove('drag-over');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) processComparisonFile(file);
+    });
+  }
+
+  if (removeBtn) {
+    removeBtn.addEventListener('click', () => {
+      clearComparisonSnapshot({ notify: true });
+    });
+  }
+
+  if (swapBtn) {
+    swapBtn.addEventListener('click', () => {
+      if (!comparisonSnapshot) return;
+      comparisonOrderSwapped = !comparisonOrderSwapped;
+      const result = renderSnapshotComparisonSection(true);
+      if (result) {
+        updateComparisonCardLoaded(result);
+        updateWorkspaceClarityUI();
+        showToast(`Swapped order: ${result.meta.baselineLabel} → ${result.meta.currentLabel}`);
+      }
+    });
+  }
+
+  // Class comparison table sorting
+  const classHeadRow = document.getElementById('comparison-class-head-row');
+  if (classHeadRow) {
+    classHeadRow.addEventListener('click', (e) => {
+      const th = e.target.closest('th[data-comp-sort]');
+      if (!th) return;
+      const key = th.getAttribute('data-comp-sort');
+      if (comparisonState.classSortKey === key) {
+        comparisonState.classSortDir = comparisonState.classSortDir === 'desc' ? 'asc' : 'desc';
+      } else {
+        comparisonState.classSortKey = key;
+        comparisonState.classSortDir = key === 'className' ? 'asc' : 'desc';
+      }
+      renderSnapshotComparisonSection(false);
+    });
+  }
+
+  // Student filters & sort
+  document.getElementById('comp-filter-class')?.addEventListener('change', (e) => {
+    comparisonState.filters.className = e.target.value;
+    renderSnapshotComparisonSection(false);
+  });
+
+  document.getElementById('comp-filter-movement')?.addEventListener('change', (e) => {
+    comparisonState.filters.movement = e.target.value;
+    renderSnapshotComparisonSection(false);
+  });
+
+  document.getElementById('comp-filter-sen')?.addEventListener('change', (e) => {
+    comparisonState.filters.sen = e.target.value;
+    renderSnapshotComparisonSection(false);
+  });
+
+  document.getElementById('comp-filter-disadvantaged')?.addEventListener('change', (e) => {
+    comparisonState.filters.disadvantaged = e.target.value;
+    renderSnapshotComparisonSection(false);
+  });
+
+  document.getElementById('comp-sort-students')?.addEventListener('change', (e) => {
+    comparisonState.sortBy = e.target.value;
+    renderSnapshotComparisonSection(false);
+  });
+}
+
+/**
+ * -------------------------------------------------------------
+ * WORKSPACE CLARITY, UPLOAD GREEN CONFIRMATION, REDO RESET,
+ * ANALYSIS MODE SWITCHER & CHARADES CARD DECK
+ * -------------------------------------------------------------
+ */
+
+function getCurrentScopeSummary() {
+  const effectivePrimary = primarySnapshot || (allRecords.length > 0
+    ? { fileName: currentFileName, snapshotName: currentSnapshotName, records: allRecords, diagnostics: currentDiagnostics }
+    : null);
+  return buildAnalysisScopeSummary({
+    primarySnapshot: effectivePrimary,
+    comparisonSnapshot,
+    qlaData: currentQlaData,
+    classListsData,
+    activeMode: activeAnalysisMode,
+    comparisonOrderSwapped
+  });
+}
+
+function syncActiveSingleSnapshotToGlobals() {
+  const scope = getCurrentScopeSummary();
+  if (scope.activeSingleSnapshot === 'snapshot2' && comparisonSnapshot) {
+    allRecords = comparisonSnapshot.records;
+    currentFileName = comparisonSnapshot.fileName;
+    currentSnapshotName = comparisonSnapshot.snapshotName;
+    currentDiagnostics = comparisonSnapshot.diagnostics;
+  } else if (primarySnapshot) {
+    allRecords = primarySnapshot.records;
+    currentFileName = primarySnapshot.fileName;
+    currentSnapshotName = primarySnapshot.snapshotName;
+    currentDiagnostics = primarySnapshot.diagnostics;
+  }
+  if (allRecords.length > 0) {
+    currentPseudonymMaps = buildPseudonymMaps(allRecords);
+  }
+}
+
+function updateUploadCardStates() {
+  // 1. Primary Snapshot card (#dropzone)
+  const dropzone = document.getElementById('dropzone');
+  const primaryStatus = document.getElementById('primary-loaded-status');
+  const primaryPrompt = document.getElementById('primary-upload-prompt');
+  const primaryLoadedInfo = document.getElementById('primary-loaded-info');
+  const primaryTitle = document.getElementById('primary-snapshot-title');
+  const primaryMeta = document.getElementById('primary-snapshot-meta');
+
+  if (primarySnapshot && primarySnapshot.records.length > 0) {
+    dropzone?.classList.add('upload-card-loaded');
+    if (primaryStatus) primaryStatus.style.display = 'inline-flex';
+    if (primaryPrompt) primaryPrompt.style.display = 'none';
+    if (primaryLoadedInfo) primaryLoadedInfo.style.display = 'flex';
+    if (primaryTitle) primaryTitle.textContent = primarySnapshot.snapshotName || primarySnapshot.fileName;
+    if (primaryMeta) {
+      const namePart = primarySnapshot.snapshotName && primarySnapshot.fileName !== primarySnapshot.snapshotName
+        ? `${primarySnapshot.fileName} · `
+        : '';
+      primaryMeta.textContent = `${namePart}${primarySnapshot.records.length} student records`;
+    }
+  } else {
+    dropzone?.classList.remove('upload-card-loaded');
+    if (primaryStatus) primaryStatus.style.display = 'none';
+    if (primaryPrompt) primaryPrompt.style.display = 'block';
+    if (primaryLoadedInfo) primaryLoadedInfo.style.display = 'none';
+  }
+
+  // 2. New Class Lists card (#panel-new-classes)
+  const newClassesPanel = document.getElementById('panel-new-classes');
+  const newClassesStatus = document.getElementById('new-classes-loaded-status');
+  const newClassesSummary = document.getElementById('new-classes-loaded-summary');
+  if (classListsData && classListsData.allNewClassStudents?.length > 0) {
+    newClassesPanel?.classList.add('upload-card-loaded');
+    const classCount = new Set(classListsData.allNewClassStudents.map(s => s.newClassName).filter(Boolean)).size;
+    if (newClassesSummary) {
+      newClassesSummary.textContent = `${classCount} ${classCount === 1 ? 'class' : 'classes'} · ${classListsData.matchedCount || 0} matched`;
+    }
+    if (newClassesStatus) newClassesStatus.style.display = 'inline-flex';
+  } else {
+    newClassesPanel?.classList.remove('upload-card-loaded');
+    if (newClassesStatus) newClassesStatus.style.display = 'none';
+  }
+
+  // 3. QLA card (#panel-qla)
+  const qlaPanel = document.getElementById('panel-qla');
+  if (currentQlaData && currentQlaData.papers?.length > 0) {
+    qlaPanel?.classList.add('upload-card-loaded');
+  } else {
+    qlaPanel?.classList.remove('upload-card-loaded');
+  }
+
+  // 4. Snapshot Comparison card (#panel-snapshot-comparison)
+  const compPanel = document.getElementById('panel-snapshot-comparison');
+  if (comparisonSnapshot && comparisonSnapshot.records?.length > 0) {
+    compPanel?.classList.add('upload-card-loaded');
+  } else {
+    compPanel?.classList.remove('upload-card-loaded');
+  }
+}
+
+function updateWorkspaceClarityUI(preferredFrontKey = null) {
+  const scope = getCurrentScopeSummary();
+
+  // Header loaded-files strip & Redo button
+  const loadedStrip = document.getElementById('header-loaded-files-strip');
+  const redoHeaderBtn = document.getElementById('btn-redo-all-header');
+  const snapshotBadge = document.getElementById('snapshot-title-badge');
+  const snapshotHeaderTitle = document.getElementById('header-snapshot-name');
+  const fileInfoLabel = document.getElementById('file-info-label');
+
+  if (scope.hasPrimary) {
+    if (loadedStrip) {
+      loadedStrip.innerHTML = scope.loadedDocuments
+        .map(doc => `<span class="header-loaded-item"><strong>✓ ${escapeHtml(doc.kind)}:</strong> ${escapeHtml(doc.title)} <span style="color: var(--text-muted);">(${escapeHtml(doc.detail)})</span></span>`)
+        .join('<span class="header-loaded-sep" aria-hidden="true">·</span>');
+      loadedStrip.style.display = 'flex';
+    }
+    if (redoHeaderBtn) redoHeaderBtn.style.display = 'inline-flex';
+    if (snapshotBadge) snapshotBadge.textContent = scope.scopeShortBadge;
+    if (snapshotHeaderTitle) snapshotHeaderTitle.textContent = `${scope.activeSnapTag}: ${scope.activeSingleTitle}`;
+    if (fileInfoLabel) fileInfoLabel.textContent = scope.activeViewLabel;
+  } else {
+    if (loadedStrip) {
+      loadedStrip.innerHTML = '';
+      loadedStrip.style.display = 'none';
+    }
+    if (redoHeaderBtn) redoHeaderBtn.style.display = 'none';
+    if (snapshotBadge) snapshotBadge.textContent = 'Head of Department Hub';
+  }
+
+  // Analysis Mode Bar directly above Data Diagnostics
+  const modeBar = document.getElementById('analysis-mode-bar');
+  if (modeBar) {
+    modeBar.style.display = scope.hasPrimary ? 'flex' : 'none';
+  }
+
+  if (!scope.hasPrimary) {
+    const deckBar = document.getElementById('deck-controls-bar');
+    const peekNext = document.getElementById('deck-peek-next');
+    if (deckBar) deckBar.style.display = 'none';
+    if (peekNext) peekNext.style.display = 'none';
+    return;
+  }
+
+  const statusLabel = document.getElementById('analysis-scope-status-label');
+  const activeViewLabel = document.getElementById('analysis-active-view-label');
+  const loadedDocsLine = document.getElementById('analysis-loaded-docs-line');
+
+  if (statusLabel) statusLabel.textContent = scope.scopeShortBadge;
+  if (activeViewLabel) activeViewLabel.textContent = scope.activeViewLabel;
+  if (loadedDocsLine) loadedDocsLine.textContent = `Loaded documents: ${scope.loadedDocumentsSummary}`;
+
+  // Mode buttons visibility & active state
+  const btnAll = document.getElementById('btn-mode-all');
+  const btnSnap1 = document.getElementById('btn-mode-snapshot1');
+  const btnSnap2 = document.getElementById('btn-mode-snapshot2');
+  const btnComp = document.getElementById('btn-mode-comparison');
+  const btnQla = document.getElementById('btn-mode-qla');
+
+  const truncate = (str, max = 22) => (str && str.length > max ? `${str.slice(0, max - 1)}…` : str);
+
+  if (btnSnap1) btnSnap1.textContent = `Current data (${truncate(scope.snap1Title)})`;
+  if (btnSnap2) {
+    btnSnap2.style.display = scope.hasComparison ? 'inline-flex' : 'none';
+    btnSnap2.textContent = `Older data · Baseline (${truncate(scope.snap2Title)})`;
+  }
+  if (btnComp) {
+    btnComp.style.display = scope.hasComparison ? 'inline-flex' : 'none';
+    btnComp.textContent = 'Compare Baseline → Current';
+  }
+  if (btnQla) {
+    btnQla.style.display = scope.hasQla ? 'inline-flex' : 'none';
+  }
+
+  const modeButtons = [
+    [ANALYSIS_MODES.ALL, btnAll],
+    [ANALYSIS_MODES.SNAPSHOT_1, btnSnap1],
+    [ANALYSIS_MODES.SNAPSHOT_2, btnSnap2],
+    [ANALYSIS_MODES.COMPARISON, btnComp],
+    [ANALYSIS_MODES.QLA, btnQla]
+  ];
+  for (const [modeKey, btn] of modeButtons) {
+    if (!btn) continue;
+    const isActive = scope.effectiveMode === modeKey;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  }
+
+  // Per-section source banners
+  const bannerMap = {
+    overview: 'source-banner-overview',
+    comparison: 'source-banner-comparison',
+    distance: 'source-banner-distance',
+    groups: 'source-banner-groups',
+    movement: 'source-banner-movement',
+    qla: 'source-banner-qla'
+  };
+  for (const [key, id] of Object.entries(bannerMap)) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = scope.cardSourceLabels[key] || '';
+  }
+
+  syncAndRenderCardDeck(preferredFrontKey);
+}
+
+function setAnalysisMode(mode, preferredFrontKey = null) {
+  if (!primarySnapshot) return;
+  const previousSingle = getCurrentScopeSummary().activeSingleSnapshot;
+  activeAnalysisMode = mode;
+  const scope = getCurrentScopeSummary();
+  activeAnalysisMode = scope.effectiveMode;
+
+  syncActiveSingleSnapshotToGlobals();
+
+  // If the single snapshot backing Overview/Distance/Groups/Diagnostics changed, re-render them
+  if (scope.activeSingleSnapshot !== previousSingle) {
+    distFilters.className = 'ALL';
+    selectedTopPerformersClass = null;
+    topPerformersClassChosen = false;
+
+    renderDiagnostics(currentDiagnostics, currentFileName, currentSnapshotName);
+    renderOverviewSection();
+    renderDistanceSection(true);
+    renderStudentGroupsSection(true);
+
+    if (currentQlaData && currentQlaData.rawSheets) {
+      const qlaGrouping = scope.activeSingleSnapshot === 'snapshot2' ? 'current' : activeGrouping;
+      const reprocessed = processQlaWorkbookData(
+        currentQlaData.rawSheets,
+        currentQlaData.fileName,
+        allRecords,
+        qlaGrouping
+      );
+      currentQlaData.papers = reprocessed.papers;
+      currentQlaData.diagnostics = reprocessed.diagnostics;
+      renderQlaPapersAndSkillsTab();
+      renderQlaQuestionsTab();
+      renderQlaClassesTab();
+      renderQlaStudentsTab();
+      renderQlaActionsTab();
+    }
+  }
+
+  // Choose natural front card for the chosen mode
+  let frontKey = preferredFrontKey;
+  if (!frontKey) {
+    if (activeAnalysisMode === ANALYSIS_MODES.COMPARISON) frontKey = 'comparison';
+    else if (activeAnalysisMode === ANALYSIS_MODES.QLA) frontKey = 'qla';
+    else if (activeAnalysisMode === ANALYSIS_MODES.SNAPSHOT_1 || activeAnalysisMode === ANALYSIS_MODES.SNAPSHOT_2) frontKey = 'overview';
+  }
+
+  updateWorkspaceClarityUI(frontKey);
+}
+
+const ALL_DECK_SECTION_IDS = {
+  overview: 'section-overview',
+  comparison: 'section-snapshot-comparison',
+  distance: 'section-distance-grade-5',
+  groups: 'section-student-groups',
+  movement: 'section-movement-balance',
+  qla: 'section-qla-insights'
+};
+
+function clearDeckAnimationClasses() {
+  if (deckAnimTimer) {
+    clearTimeout(deckAnimTimer);
+    deckAnimTimer = null;
+  }
+  Object.values(ALL_DECK_SECTION_IDS).forEach(id => {
+    const el = document.getElementById(id);
+    el?.classList.remove('deck-anim-send-back', 'deck-anim-promote', 'deck-anim-pull-front', 'deck-anim-recede');
+  });
+}
+
+function syncAndRenderCardDeck(preferredFrontKey = null) {
+  const scope = getCurrentScopeSummary();
+  const cards = getDeckCards({
+    hasPrimary: scope.hasPrimary,
+    hasComparison: scope.hasComparison,
+    hasClassLists: scope.hasClassLists && scope.activeSingleSnapshot === 'snapshot1',
+    hasQla: scope.hasQla,
+    activeMode: scope.effectiveMode,
+    cardSourceLabels: scope.cardSourceLabels
+  });
+
+  const deckBar = document.getElementById('deck-controls-bar');
+  const stage = document.getElementById('dashboard-deck-stage');
+  const peekBtn = document.getElementById('deck-peek-next');
+  const peekTitle = document.getElementById('deck-peek-next-title');
+  const posLabel = document.getElementById('deck-position-label');
+  const sourceLabel = document.getElementById('deck-active-source-label');
+  const pillsRow = document.getElementById('deck-card-pills');
+  const prevBtn = document.getElementById('btn-deck-prev');
+  const nextBtn = document.getElementById('btn-deck-next');
+  const layoutBtn = document.getElementById('btn-deck-layout-toggle');
+
+  if (!cards.length) {
+    if (deckBar) deckBar.style.display = 'none';
+    if (peekBtn) peekBtn.style.display = 'none';
+    return;
+  }
+
+  const availableKeys = cards.map(c => c.key);
+  deckOrder = syncDeckOrder(deckOrder, availableKeys);
+  if (preferredFrontKey && availableKeys.includes(preferredFrontKey)) {
+    deckOrder = bringCardToFront(deckOrder, preferredFrontKey);
+  }
+
+  const cardByKey = new Map(cards.map(c => [c.key, c]));
+  const frontKey = deckOrder[0];
+  const frontCard = cardByKey.get(frontKey) || cards[0];
+  const nextCard = deckOrder.length > 1 ? cardByKey.get(deckOrder[1]) : null;
+  const frontIndexInCanonical = Math.max(0, cards.findIndex(c => c.key === frontCard.key));
+
+  if (deckBar) deckBar.style.display = 'flex';
+  if (stage) {
+    stage.classList.toggle('deck-mode-active', deckLayoutMode === 'deck');
+    stage.classList.toggle('deck-layout-scroll', deckLayoutMode === 'scroll');
+  }
+
+  clearDeckAnimationClasses();
+
+  const availableSet = new Set(availableKeys);
+  for (const [key, id] of Object.entries(ALL_DECK_SECTION_IDS)) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const isAvailable = availableSet.has(key);
+    if (!isAvailable) {
+      el.classList.remove('deck-card-front');
+      el.style.display = 'none';
+      continue;
+    }
+
+    if (deckLayoutMode === 'deck') {
+      const isFront = key === frontCard.key;
+      el.classList.toggle('deck-card-front', isFront);
+      el.style.display = '';
+    } else {
+      el.classList.remove('deck-card-front');
+      el.style.display = 'block';
+    }
+  }
+
+  // Update inline "Next card ->" buttons on section banners
+  document.querySelectorAll('.btn-card-flip-inline').forEach(btn => {
+    btn.style.display = (deckLayoutMode === 'deck' && cards.length > 1) ? 'inline-flex' : 'none';
+  });
+
+  if (posLabel) {
+    posLabel.textContent = deckLayoutMode === 'deck'
+      ? `Card ${frontIndexInCanonical + 1} of ${cards.length} · ${frontCard.title}`
+      : `Showing all ${cards.length} ${cards.length === 1 ? 'card' : 'cards'}`;
+  }
+  if (sourceLabel) {
+    sourceLabel.textContent = deckLayoutMode === 'deck' ? frontCard.sourceLabel : scope.scopeShortBadge;
+  }
+
+  if (prevBtn) prevBtn.disabled = cards.length <= 1;
+  if (nextBtn) nextBtn.disabled = cards.length <= 1;
+  if (layoutBtn) {
+    layoutBtn.textContent = deckLayoutMode === 'deck' ? 'Show all vertically' : 'Card deck view';
+    layoutBtn.setAttribute('aria-pressed', deckLayoutMode === 'scroll' ? 'true' : 'false');
+  }
+
+  // Render card jump pills in canonical order so user always knows where QLA / Comparison sit
+  if (pillsRow) {
+    pillsRow.innerHTML = cards
+      .map((card, idx) => {
+        const isCurrent = deckLayoutMode === 'deck' && card.key === frontCard.key;
+        return `
+          <button
+            type="button"
+            class="deck-card-jump-btn ${isCurrent ? 'active' : ''}"
+            role="tab"
+            aria-selected="${isCurrent ? 'true' : 'false'}"
+            data-deck-jump="${escapeHtml(card.key)}"
+          >
+            <span class="deck-jump-index">${idx + 1}</span>
+            <span>${escapeHtml(card.shortTitle)}</span>
+          </button>
+        `;
+      })
+      .join('');
+  }
+
+  // Peeking next card below the front card
+  if (peekBtn && peekTitle) {
+    if (deckLayoutMode === 'deck' && nextCard) {
+      peekTitle.textContent = `${nextCard.title} (${nextCard.sourceLabel})`;
+      peekBtn.style.display = 'block';
+    } else {
+      peekBtn.style.display = 'none';
+    }
+  }
+}
+
+function animateDeckTransition(outgoingKey, incomingKey, direction = 'next') {
+  const prefersReduced = typeof window !== 'undefined'
+    && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+  if (prefersReduced || outgoingKey === incomingKey) {
+    syncAndRenderCardDeck();
+    return;
+  }
+
+  clearDeckAnimationClasses();
+
+  const outgoingEl = document.getElementById(ALL_DECK_SECTION_IDS[outgoingKey]);
+  const incomingEl = document.getElementById(ALL_DECK_SECTION_IDS[incomingKey]);
+
+  // First update controls/badges/pills without wiping animation classes
+  syncAndRenderCardDeck();
+
+  if (outgoingEl && incomingEl) {
+    if (direction === 'next') {
+      outgoingEl.classList.add('deck-anim-send-back');
+      incomingEl.classList.add('deck-anim-promote');
+    } else {
+      outgoingEl.classList.add('deck-anim-recede');
+      incomingEl.classList.add('deck-anim-pull-front');
+    }
+    deckAnimTimer = setTimeout(() => {
+      clearDeckAnimationClasses();
+    }, 430);
+  }
+}
+
+function cycleDeck(direction = 'next') {
+  if (deckOrder.length <= 1) return;
+  if (deckLayoutMode !== 'deck') {
+    deckLayoutMode = 'deck';
+  }
+  const outgoingKey = deckOrder[0];
+  deckOrder = direction === 'prev' ? rotateDeckPrev(deckOrder) : rotateDeckNext(deckOrder);
+  const incomingKey = deckOrder[0];
+  animateDeckTransition(outgoingKey, incomingKey, direction);
+}
+
+function jumpToDeckCard(targetKey) {
+  if (!deckOrder.includes(targetKey)) return;
+  if (deckLayoutMode === 'scroll') {
+    const el = document.getElementById(ALL_DECK_SECTION_IDS[targetKey]);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  const outgoingKey = deckOrder[0];
+  if (outgoingKey === targetKey) return;
+  deckOrder = bringCardToFront(deckOrder, targetKey);
+  animateDeckTransition(outgoingKey, targetKey, 'next');
+}
+
+function toggleDeckLayout() {
+  deckLayoutMode = deckLayoutMode === 'deck' ? 'scroll' : 'deck';
+  syncAndRenderCardDeck();
+}
+
+function resetAllFiles() {
+  primarySnapshot = null;
+  allRecords = [];
+  currentFileName = '';
+  currentSnapshotName = '';
+  currentDiagnostics = null;
+  currentPseudonymMaps = null;
+  activeAnalysisMode = ANALYSIS_MODES.ALL;
+  deckOrder = [];
+  ignoredMissingEstimates = false;
+  isDiagnosticsCollapsed = false;
+
+  clearDeckAnimationClasses();
+  clearClassLists();
+  clearQlaData();
+  clearComparisonSnapshot();
+
+  const fileInput = document.getElementById('file-input');
+  if (fileInput) fileInput.value = '';
+  const uploadError = document.getElementById('upload-error');
+  if (uploadError) uploadError.style.display = 'none';
+
+  const hideIds = [
+    'analysis-mode-bar',
+    'diagnostics-panel',
+    'action-toolbar',
+    'deck-controls-bar',
+    'deck-peek-next',
+    'header-snapshot-banner',
+    'header-loaded-files-strip',
+    'btn-redo-all-header',
+    'section-overview',
+    'section-snapshot-comparison',
+    'section-distance-grade-5',
+    'section-student-groups',
+    'section-movement-balance',
+    'section-qla-insights',
+    'section-class-mismatch-lists',
+    'view-switch-container'
+  ];
+  hideIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  });
+
+  const emptyCard = document.getElementById('dashboard-empty-card');
+  if (emptyCard) emptyCard.style.display = 'block';
+
+  const fileInfoLabel = document.getElementById('file-info-label');
+  if (fileInfoLabel) fileInfoLabel.textContent = '';
+
+  const snapshotBadge = document.getElementById('snapshot-title-badge');
+  if (snapshotBadge) snapshotBadge.textContent = 'Head of Department Hub';
+
+  disableQlaCard();
+  disableComparisonCard();
+  updateUploadCardStates();
+  updateWorkspaceClarityUI();
+
+  showToast('Workspace reset. Ready to upload new files.');
+}
+
+function initWorkspaceAndDeckHandlers() {
+  // Redo / Start again buttons (header, primary card, mode bar, action toolbar)
+  ['btn-redo-all', 'btn-redo-all-header', 'btn-redo-from-primary', 'btn-redo-toolbar'].forEach(id => {
+    document.getElementById(id)?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      resetAllFiles();
+    });
+  });
+
+  // Replace primary snapshot button inside green loaded dropzone
+  document.getElementById('btn-replace-primary')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const input = document.getElementById('file-input');
+    if (input) {
+      input.value = '';
+      input.click();
+    }
+  });
+
+  // Quick jump buttons from loaded QLA and Comparison cards
+  document.getElementById('btn-jump-qla-card')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!currentQlaData?.papers?.length) return;
+    setAnalysisMode(ANALYSIS_MODES.QLA, 'qla');
+    document.getElementById('deck-controls-bar')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  document.getElementById('btn-jump-comparison-card')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!comparisonSnapshot) return;
+    setAnalysisMode(ANALYSIS_MODES.COMPARISON, 'comparison');
+    document.getElementById('deck-controls-bar')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  // Analysis Mode Switcher tabs above Data Diagnostics
+  document.getElementById('analysis-mode-tabs')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-analysis-mode]');
+    if (!btn) return;
+    const mode = btn.getAttribute('data-analysis-mode');
+    if (mode) setAnalysisMode(mode);
+  });
+
+  // Card Deck controls
+  document.getElementById('btn-deck-next')?.addEventListener('click', () => cycleDeck('next'));
+  document.getElementById('btn-deck-prev')?.addEventListener('click', () => cycleDeck('prev'));
+  document.getElementById('deck-peek-next')?.addEventListener('click', () => cycleDeck('next'));
+  document.getElementById('btn-deck-layout-toggle')?.addEventListener('click', toggleDeckLayout);
+
+  // Inline "Next card ->" buttons on each section source banner
+  document.getElementById('dashboard-deck-stage')?.addEventListener('click', (e) => {
+    const advanceBtn = e.target.closest('button[data-deck-advance]');
+    if (advanceBtn) {
+      e.stopPropagation();
+      cycleDeck('next');
+    }
+  });
+
+  // Direct card jump buttons in deck bar
+  document.getElementById('deck-card-pills')?.addEventListener('click', (e) => {
+    const jumpBtn = e.target.closest('button[data-deck-jump]');
+    if (!jumpBtn) return;
+    const targetKey = jumpBtn.getAttribute('data-deck-jump');
+    if (targetKey) jumpToDeckCard(targetKey);
+  });
+
+  // Clickable column sorting for Distance by Class, Farthest from Grade 5, Estimate Shortfall & Cohort Student Groups
+  document.getElementById('distance-by-class-head-row')?.addEventListener('click', (e) => {
+    const th = e.target.closest('th[data-sort-key]');
+    if (!th) return;
+    const key = th.getAttribute('data-sort-key');
+    distanceClassSort = toggleTableSortState(distanceClassSort, key, { textKeys: ['className'] });
+    renderDistanceSection(false);
+  });
+
+  document.getElementById('farthest-head-row')?.addEventListener('click', (e) => {
+    const th = e.target.closest('th[data-sort-key]');
+    if (!th) return;
+    const key = th.getAttribute('data-sort-key');
+    farthestSort = toggleTableSortState(farthestSort, key, { textKeys: ['name', 'className', 'sen', 'disadvantaged'] });
+    renderDistanceSection(false);
+  });
+
+  document.getElementById('farthest-by-class')?.addEventListener('click', (e) => {
+    const th = e.target.closest('th[data-farthest-sort]');
+    if (!th) return;
+    const key = th.getAttribute('data-farthest-sort');
+    farthestSort = toggleTableSortState(farthestSort, key, { textKeys: ['name', 'className', 'sen', 'disadvantaged'] });
+    renderDistanceSection(false);
+  });
+
+  document.getElementById('shortfall-head-row')?.addEventListener('click', (e) => {
+    const th = e.target.closest('th[data-sort-key]');
+    if (!th) return;
+    const key = th.getAttribute('data-sort-key');
+    shortfallSort = toggleTableSortState(shortfallSort, key, { textKeys: ['name', 'className', 'sen', 'disadvantaged'] });
+    renderDistanceSection(false);
+  });
+
+  document.getElementById('cohort-groups-head-row')?.addEventListener('click', (e) => {
+    const th = e.target.closest('th[data-sort-key]');
+    if (!th) return;
+    const key = th.getAttribute('data-sort-key');
+    cohortGroupsSort = toggleTableSortState(cohortGroupsSort, key, { textKeys: ['name'] });
+    renderCohortStudentGroups();
+  });
+
+  document.getElementById('btn-reset-cohort-groups-sort')?.addEventListener('click', () => {
+    cohortGroupsSort = { key: null, dir: 'desc' };
+    renderCohortStudentGroups();
+  });
+
+  // Quick button on QLA Topics Studied card to jump straight to Questions tab
+  document.getElementById('btn-qla-open-questions-tab')?.addEventListener('click', () => {
+    const qTabBtn = document.getElementById('qla-tab-questions');
+    qTabBtn?.click();
+  });
+}
