@@ -109,7 +109,7 @@ describe('PowerPoint stage 4 QLA export', () => {
     for (const table of tables) {
       const y = table.options.y / 914400;
       const height = table.options.h / 914400;
-      expect(y + height).toBeLessThanOrEqual(5.1);
+      expect(y + height).toBeLessThanOrEqual(6.9);
     }
   });
 

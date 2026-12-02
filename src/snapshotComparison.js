@@ -6,7 +6,7 @@
  * Pure, offline, browser-only module (no DOM, no storage, no network).
  */
 
-import { cleanText, buildNameKey } from './parser.js';
+import { cleanText, buildNameKey, inferTierFromFields, cleanTier, isTieredGcseSubject } from './parser.js';
 import { calculateMetrics, parseAttendance } from './stats.js';
 
 export const MIN_GROUP_SIZE_FOR_COMPARISON = 5;
@@ -41,6 +41,174 @@ function resolveClassName(record, activeGrouping = 'current') {
     return record.newClassName;
   }
   return record.className || 'Unassigned';
+}
+
+function resolveExplicitRecordTier(record) {
+  if (!record) return '';
+  const direct = cleanTier(record.tier);
+  if (direct) return direct;
+  return inferTierFromFields({
+    rawTier: record.tier,
+    subject: record.subject,
+    rawClass: record.rawClass || record.className,
+    rawResult: record.displayResult || record.result
+  });
+}
+
+function lookupQlaTier(record, qlaTierMap) {
+  if (!record || !qlaTierMap || qlaTierMap.size === 0) return '';
+  const key = record.nameKey || buildNameKey(record.surname, record.firstName);
+  if (key && qlaTierMap.has(key)) return qlaTierMap.get(key);
+  const reversed = buildNameKey(record.firstName, record.surname);
+  if (reversed && qlaTierMap.has(reversed)) return qlaTierMap.get(reversed);
+  return '';
+}
+
+/**
+ * Determine whether a snapshot belongs to a tiered GCSE subject (e.g. Spanish, French, Maths, Science).
+ * Never returns true for non-tiered subjects such as History, Geography, or English.
+ */
+function snapshotIsTieredSubject(records = [], label = '') {
+  if (isTieredGcseSubject(label, '')) return true;
+  if (!Array.isArray(records) || records.length === 0) return false;
+  let tieredCount = 0;
+  let checkedCount = 0;
+  for (const r of records) {
+    if (!r) continue;
+    if (r.subject || r.className) {
+      checkedCount++;
+      if (isTieredGcseSubject(r.subject, r.className)) tieredCount++;
+    }
+  }
+  return checkedCount > 0 && tieredCount / checkedCount >= 0.5;
+}
+
+/**
+ * Infer class-level GCSE tier ('Higher' | 'Foundation') within a single snapshot of a tiered subject
+ * when explicit per-student tier columns are absent:
+ * - Grades 6–9 are Higher-only (Foundation caps at Grade 5).
+ * - Grades 1–2 are Foundation-only (Higher awards 3–9/4–9 and U).
+ * - A class with >=1 Higher-only grade and 0 Foundation-only grades is a Higher set (e.g. 10 Sp1, 11 A Sp1).
+ * - A class with >=1 Foundation-only grade and 0 Higher-only grades is a Foundation set (e.g. 10 Sp4/5/6).
+ * - In a cohort where Higher grades exist, a class of >=5 sat pupils capped at <=5 with 0 Higher-only grades is Foundation (e.g. 11 A Sp2).
+ */
+export function buildSnapshotClassTierMap(records = [], snapshotLabel = '') {
+  const classTierMap = new Map();
+  if (!Array.isArray(records) || records.length === 0) return classTierMap;
+  if (!snapshotIsTieredSubject(records, snapshotLabel)) return classTierMap;
+
+  const byClass = new Map();
+  let snapshotHasHigherGrades = false;
+
+  for (const r of records) {
+    if (!r) continue;
+    const cls = r.className || 'Unassigned';
+    if (!byClass.has(cls)) {
+      byClass.set(cls, {
+        satCount: 0,
+        higherOnlyCount: 0,
+        foundationOnlyCount: 0,
+        explicitHigher: 0,
+        explicitFoundation: 0,
+        maxPoints: null
+      });
+    }
+    const stats = byClass.get(cls);
+    const explicit = resolveExplicitRecordTier(r);
+    if (explicit === 'Higher') stats.explicitHigher++;
+    if (explicit === 'Foundation') stats.explicitFoundation++;
+
+    if (isSatRecord(r)) {
+      stats.satCount++;
+      if (stats.maxPoints === null || r.points > stats.maxPoints) {
+        stats.maxPoints = r.points;
+      }
+      if (r.points >= 6) {
+        stats.higherOnlyCount++;
+        snapshotHasHigherGrades = true;
+      } else if (r.points === 1 || r.points === 2) {
+        stats.foundationOnlyCount++;
+      }
+    }
+  }
+
+  for (const [cls, stats] of byClass.entries()) {
+    const higherSignal = stats.higherOnlyCount + stats.explicitHigher;
+    const foundationSignal = stats.foundationOnlyCount + stats.explicitFoundation;
+
+    if (higherSignal > 0 && foundationSignal === 0) {
+      classTierMap.set(cls, 'Higher');
+    } else if (foundationSignal > 0 && higherSignal === 0) {
+      classTierMap.set(cls, 'Foundation');
+    } else if (
+      higherSignal === 0 &&
+      snapshotHasHigherGrades &&
+      stats.satCount >= 5 &&
+      stats.maxPoints !== null &&
+      stats.maxPoints <= 5
+    ) {
+      classTierMap.set(cls, 'Foundation');
+    }
+  }
+
+  return classTierMap;
+}
+
+function resolveRecordTier(record, { qlaTierMap = null, classTierMap = null, isTieredSubject = false } = {}) {
+  if (!record) return '';
+  // 1. Explicit tier column or Subject/Class/Result/Qualification marker
+  const explicit = resolveExplicitRecordTier(record);
+  if (explicit) return explicit;
+
+  // 2. QLA paper tier (exact per-student tier when QLA is loaded)
+  const fromQla = lookupQlaTier(record, qlaTierMap);
+  if (fromQla) return fromQla;
+
+  // 3. Mathematical GCSE tier certainty for tiered subjects (grades 6–9 = Higher, grades 1–2 = Foundation)
+  if (isTieredSubject && isSatRecord(record)) {
+    if (record.points >= 6) return 'Higher';
+    if (record.points === 1 || record.points === 2) return 'Foundation';
+  }
+
+  // 4. Class-level tier profile for tiered GCSE subjects (e.g. U/3/4/5 in Higher set 10 Sp1 vs Foundation set 11 A Sp2)
+  if (isTieredSubject && classTierMap && classTierMap.size > 0) {
+    const cls = record.className || 'Unassigned';
+    if (classTierMap.has(cls)) return classTierMap.get(cls);
+  }
+
+  return '';
+}
+
+/**
+ * Build a Map<nameKey, 'Foundation' | 'Higher'> from loaded QLA papers so comparison can detect current tiers.
+ * Prefers rows where the student was present (or scored marks) over absent rows.
+ */
+export function buildQlaTierMap(qlaPapers = []) {
+  const presentMap = new Map();
+  const fallbackMap = new Map();
+  if (!Array.isArray(qlaPapers)) return presentMap;
+
+  for (const paper of qlaPapers) {
+    const tier = cleanTier(paper?.tier);
+    if (!tier || !Array.isArray(paper?.students)) continue;
+    for (const st of paper.students) {
+      const key = st.nameKey || buildNameKey(st.surname, st.firstName);
+      if (!key) continue;
+      const isPresent = st.status === 'present' || (typeof st.total === 'number' && st.total > 0);
+      if (isPresent) {
+        if (!presentMap.has(key)) presentMap.set(key, tier);
+      } else if (!fallbackMap.has(key)) {
+        fallbackMap.set(key, tier);
+      }
+    }
+  }
+
+  for (const [key, tier] of fallbackMap.entries()) {
+    if (!presentMap.has(key)) {
+      presentMap.set(key, tier);
+    }
+  }
+  return presentMap;
 }
 
 /**
@@ -218,12 +386,34 @@ function summariseMatchedStudentList(studentEntries) {
  */
 export function computeSnapshotComparison(baselineSnapshot, currentSnapshot, options = {}) {
   const activeGrouping = options.activeGrouping || 'current';
+  const currentQlaTiers = options.currentQlaTiers instanceof Map
+    ? options.currentQlaTiers
+    : Array.isArray(options.qlaPapers)
+      ? buildQlaTierMap(options.qlaPapers)
+      : null;
   const baselineRecords = Array.isArray(baselineSnapshot?.records) ? baselineSnapshot.records : [];
   const currentRecords = Array.isArray(currentSnapshot?.records) ? currentSnapshot.records : [];
 
   const { matchedPairs, baselineOnly, currentOnly } = matchSnapshotStudents(
     baselineRecords,
     currentRecords
+  );
+
+  const baselineIsTiered = snapshotIsTieredSubject(
+    baselineRecords,
+    baselineSnapshot?.label || baselineSnapshot?.fileName || ''
+  );
+  const currentIsTiered = snapshotIsTieredSubject(
+    currentRecords,
+    currentSnapshot?.label || currentSnapshot?.fileName || ''
+  );
+  const baselineClassTierMap = buildSnapshotClassTierMap(
+    baselineRecords,
+    baselineSnapshot?.label || baselineSnapshot?.fileName || ''
+  );
+  const currentClassTierMap = buildSnapshotClassTierMap(
+    currentRecords,
+    currentSnapshot?.label || currentSnapshot?.fileName || ''
   );
 
   // Build individual student comparison objects
@@ -287,6 +477,30 @@ export function computeSnapshotComparison(baselineSnapshot, currentSnapshot, opt
     const baselineClass = baselineRecord.className || 'Unassigned';
     const currentClass = resolveClassName(currentRecord, activeGrouping);
 
+    let baselineTier = resolveRecordTier(baselineRecord, {
+      classTierMap: baselineClassTierMap,
+      isTieredSubject: baselineIsTiered
+    });
+    let currentTier = resolveRecordTier(currentRecord, {
+      qlaTierMap: currentQlaTiers,
+      classTierMap: currentClassTierMap,
+      isTieredSubject: currentIsTiered
+    });
+    // In GCSE tiered exams, grades 6-9 are Higher-only (Foundation caps at grade 5)
+    if (baselineTier === 'Foundation' && !currentTier && currSat && currentRecord.points >= 6) {
+      currentTier = 'Higher';
+    } else if (currentTier === 'Foundation' && !baselineTier && baseSat && baselineRecord.points >= 6) {
+      baselineTier = 'Higher';
+    }
+
+    const tierChanged = Boolean(baselineTier && currentTier && baselineTier !== currentTier);
+    const tierChangeDirection = !tierChanged
+      ? null
+      : baselineTier === 'Foundation' && currentTier === 'Higher'
+        ? 'up'
+        : 'down';
+    const tierChangeLabel = tierChanged ? `${baselineTier} → ${currentTier}` : '';
+
     return {
       studentKey: currentRecord.studentKey || baselineRecord.studentKey,
       nameKey: currentRecord.nameKey || baselineRecord.nameKey,
@@ -303,6 +517,11 @@ export function computeSnapshotComparison(baselineSnapshot, currentSnapshot, opt
       currentClass,
       className: currentClass,
       classChanged: baselineClass !== currentClass,
+      baselineTier,
+      currentTier,
+      tierChanged,
+      tierChangeDirection,
+      tierChangeLabel,
       baselineResult: baselineRecord.displayResult || baselineRecord.result || 'Not sat',
       currentResult: currentRecord.displayResult || currentRecord.result || 'Not sat',
       baselinePoints: baseSat ? baselineRecord.points : null,
@@ -534,7 +753,9 @@ export function computeSnapshotComparison(baselineSnapshot, currentSnapshot, opt
       absentOneOrBothCount: students.length - bothSatStudents.length,
       baselineOnlyCount: baselineOnly.length,
       currentOnlyCount: currentOnly.length,
-      classMovesCount: students.filter(s => s.classChanged).length
+      classMovesCount: students.filter(s => s.classChanged).length,
+      tierChangesCount: students.filter(s => s.tierChanged).length,
+      tierChangedImprovedCount: students.filter(s => s.tierChanged && s.movementDirection === 'improved').length
     },
     cohort: {
       all: {
@@ -573,6 +794,8 @@ export function filterComparisonStudents(students = [], filters = {}) {
       if (movement === 'crossed_5_up' && s.crossedGrade5 !== 'up') return false;
       if (movement === 'crossed_5_down' && s.crossedGrade5 !== 'down') return false;
       if (movement === 'class_changed' && !s.classChanged) return false;
+      if (movement === 'tier_changed' && !s.tierChanged) return false;
+      if (movement === 'tier_changed_improved' && !(s.tierChanged && s.movementDirection === 'improved')) return false;
     }
 
     if (sen && sen !== 'ALL') {

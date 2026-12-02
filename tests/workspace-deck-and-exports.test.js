@@ -244,13 +244,13 @@ describe('PDF and PowerPoint exports reflect Snapshot Comparison and scope label
       expect(text).not.toContain('Bennett, Callum');
     }
 
-    // All tables stay safely above confidential footer (y + h <= 5.1 inches)
+    // All tables stay safely above confidential footer (y + h <= 6.9 inches in 4:3 layout)
     const toInches = v => (v > 100 ? v / 914400 : v);
     for (const slide of slides) {
       for (const obj of slide._slideObjects || []) {
         if (obj._type === 'table' && obj.options) {
           const bottomInches = toInches(obj.options.y || 0) + toInches(obj.options.h || 0);
-          expect(bottomInches).toBeLessThanOrEqual(5.1);
+          expect(bottomInches).toBeLessThanOrEqual(6.9);
         }
       }
     }

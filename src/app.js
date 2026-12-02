@@ -6,6 +6,17 @@
 
 import * as XLSX from 'xlsx';
 import { exportPowerPointPresentation } from './pptxExport.js';
+import {
+  exportRapWordDocument,
+  getAvailableSubjects,
+  resolveMockSlots,
+  getDefaultNextAssessment,
+  MOCK_SLOT_LABELS
+} from './rapExport.js';
+import {
+  exportIndividualProgressReport,
+  buildIndividualProgressReportData
+} from './individualProgressExport.js';
 import { groupQlaWarnings } from './qlaWarnings.js';
 import { generateSuggestedActions } from './actions.js';
 import { PDF_SECTIONS, selectedPdfSections, setPdfSectionVisibility, livePdfFilterSummary, describeActiveFilters, matrixPrintColumns, createStudentNameRedactor, qlaPrintClasses, qlaPrintTiers, heatmapPrintColumns } from './pdfExport.js';
@@ -275,6 +286,7 @@ let pptxExportOptions = {
   headlines: true,
   overview: true,
   comparison: true,
+  individualProgress: true,
   suggested: true,
   distance: true,
   groups: true,
@@ -6229,6 +6241,7 @@ async function triggerPptxExport() {
   pptxExportOptions.headlines = !!document.getElementById('pptx-opt-headlines')?.checked;
   pptxExportOptions.overview = !!document.getElementById('pptx-opt-overview')?.checked;
   pptxExportOptions.comparison = !!document.getElementById('pptx-opt-comparison')?.checked;
+  pptxExportOptions.individualProgress = !!document.getElementById('pptx-opt-individualProgress')?.checked;
   pptxExportOptions.suggested = !!document.getElementById('pptx-opt-suggested')?.checked;
   pptxExportOptions.distance = !!document.getElementById('pptx-opt-distance')?.checked;
   pptxExportOptions.groups = !!document.getElementById('pptx-opt-groups')?.checked;
@@ -6247,7 +6260,8 @@ async function triggerPptxExport() {
     if (comparisonSnapshot && primarySnapshot) {
       const { baseline, current } = getComparisonEndpoints();
       comparisonData = computeSnapshotComparison(baseline, current, {
-        activeGrouping: comparisonOrderSwapped ? 'current' : activeGrouping
+        activeGrouping: comparisonOrderSwapped ? 'current' : activeGrouping,
+        qlaPapers: currentQlaData?.papers || null
       });
     }
 
@@ -6280,6 +6294,277 @@ async function triggerPptxExport() {
       errorMsg.textContent = `Failed to generate PowerPoint: ${err.message}`;
       errorMsg.style.display = 'block';
     }
+  }
+}
+
+/**
+ * Resolve baseline and current snapshots for RAP Word export using existing getComparisonEndpoints() logic.
+ */
+function getRapSnapshots() {
+  if (comparisonSnapshot && primarySnapshot) {
+    const { baseline, current } = getComparisonEndpoints();
+    return {
+      baseline: {
+        ...baseline,
+        snapshotName: baseline.label || baseline.snapshotName || ''
+      },
+      current: {
+        ...current,
+        snapshotName: current.label || current.snapshotName || ''
+      }
+    };
+  }
+  const basePrimary = primarySnapshot || {
+    snapshotName: currentSnapshotName,
+    fileName: currentFileName,
+    records: allRecords
+  };
+  return {
+    baseline: null,
+    current: {
+      label: basePrimary.snapshotName || basePrimary.fileName || 'Current data',
+      snapshotName: basePrimary.snapshotName || '',
+      fileName: basePrimary.fileName || '',
+      records: basePrimary.records || []
+    }
+  };
+}
+
+async function triggerRapExport() {
+  const modal = document.getElementById('export-rap-modal');
+  const errorMsg = document.getElementById('export-rap-error-msg');
+  const subjectSelect = document.getElementById('rap-opt-subject');
+  const baselineSlotSelect = document.getElementById('rap-opt-baseline-slot');
+  const currentSlotSelect = document.getElementById('rap-opt-current-slot');
+  const hideNamesCheckbox = document.getElementById('rap-opt-hide-names');
+  const leadInitialsInput = document.getElementById('rap-opt-lead-initials');
+  const otherStaffInput = document.getElementById('rap-opt-other-staff');
+  const startWeekInput = document.getElementById('rap-opt-start-week');
+  const nextAssessmentInput = document.getElementById('rap-opt-next-assessment');
+
+  if (errorMsg) errorMsg.style.display = 'none';
+
+  try {
+    const { baseline, current } = getRapSnapshots();
+    if (!current || !current.records || current.records.length === 0) {
+      throw new Error('Upload your Current data snapshot first.');
+    }
+
+    const selectedSubject = subjectSelect ? subjectSelect.value : '';
+    const mockSlotOverrides = {
+      baselineSlot: baseline && baselineSlotSelect ? baselineSlotSelect.value : null,
+      currentSlot: currentSlotSelect ? currentSlotSelect.value : null
+    };
+    const hideNames = !!hideNamesCheckbox?.checked;
+    const actionSettings = {
+      leadInitials: leadInitialsInput ? leadInitialsInput.value : 'HOD',
+      otherStaffInitials: otherStaffInput ? otherStaffInput.value : '',
+      startWeek: startWeekInput ? startWeekInput.value : 3,
+      nextAssessment: nextAssessmentInput ? nextAssessmentInput.value : ''
+    };
+
+    const { fileName } = await exportRapWordDocument({
+      baselineSnapshot: baseline,
+      currentSnapshot: current,
+      selectedSubject,
+      qlaData: currentQlaData,
+      mockSlotOverrides,
+      actionSettings,
+      hideNames,
+      ukDateToday: formatUKDate(new Date())
+    });
+
+    if (modal) modal.style.display = 'none';
+    showToast(`RAP Word document saved: ${fileName}`);
+  } catch (err) {
+    console.error('RAP Word export error:', err);
+    if (errorMsg) {
+      errorMsg.textContent = `Failed to generate RAP Word document: ${err.message}`;
+      errorMsg.style.display = 'block';
+    }
+  }
+}
+
+/**
+ * Compute active snapshot comparison data for Individual Student Progress exports.
+ */
+function getActiveComparisonDataForExport() {
+  if (!comparisonSnapshot || (!primarySnapshot && (!allRecords || allRecords.length === 0))) {
+    return null;
+  }
+  const { baseline, current } = getComparisonEndpoints();
+  return computeSnapshotComparison(baseline, current, {
+    activeGrouping: comparisonOrderSwapped ? 'current' : activeGrouping,
+    qlaPapers: currentQlaData?.papers || null
+  });
+}
+
+function readIndividualProgressModalFilters() {
+  return {
+    filters: {
+      className: document.getElementById('ind-prog-opt-class')?.value || 'ALL',
+      movement: document.getElementById('ind-prog-opt-movement')?.value || 'ALL',
+      sen: document.getElementById('ind-prog-opt-sen')?.value || 'ALL',
+      disadvantaged: document.getElementById('ind-prog-opt-disadvantaged')?.value || 'ALL'
+    },
+    sortBy: document.getElementById('ind-prog-opt-sort')?.value || 'gain-desc',
+    format: document.getElementById('ind-prog-opt-format')?.value || 'xlsx',
+    hideNames: !!document.getElementById('ind-prog-opt-hide-names')?.checked
+  };
+}
+
+function updateIndividualProgressModalPreview() {
+  const previewEl = document.getElementById('ind-prog-export-preview-count');
+  const createBtn = document.getElementById('btn-create-ind-prog');
+  const comparisonData = getActiveComparisonDataForExport();
+
+  if (!comparisonData) {
+    if (previewEl) {
+      previewEl.textContent = 'Upload both your Current data and Older data (Baseline) snapshots to compare and export individual student progress.';
+    }
+    if (createBtn) createBtn.disabled = true;
+    return;
+  }
+
+  const { filters, sortBy, hideNames } = readIndividualProgressModalFilters();
+  const report = buildIndividualProgressReportData(comparisonData, {
+    filters,
+    sortBy,
+    hideNames,
+    ukDateToday: formatUKDate(new Date())
+  });
+
+  if (createBtn) createBtn.disabled = false;
+
+  if (previewEl) {
+    const b = report.breakdown;
+    const tierPart = b.tierChangedCount > 0 ? ` · ${b.tierChangedCount} Changed tier` : '';
+    previewEl.textContent =
+      `${report.filteredCount} of ${report.totalMatchedCount} matched students selected · ` +
+      `Breakdown: ${b.improvedCount} Improved · ${b.maintainedCount} Maintain · ${b.declinedCount} Decline · ` +
+      `${b.reached5Count} Reach Grade 5 · ${b.droppedBelow5Count} Drop below Grade 5${tierPart}`;
+  }
+}
+
+function openIndividualProgressExportModal() {
+  const modal = document.getElementById('export-individual-progress-modal');
+  if (!modal) return;
+
+  const errorEl = document.getElementById('export-ind-prog-error-msg');
+  if (errorEl) errorEl.style.display = 'none';
+
+  const comparisonData = getActiveComparisonDataForExport();
+  const classSelect = document.getElementById('ind-prog-opt-class');
+  const movementSelect = document.getElementById('ind-prog-opt-movement');
+  const senSelect = document.getElementById('ind-prog-opt-sen');
+  const disSelect = document.getElementById('ind-prog-opt-disadvantaged');
+  const sortSelect = document.getElementById('ind-prog-opt-sort');
+  const hideNamesCheckbox = document.getElementById('ind-prog-opt-hide-names');
+  const scopeNote = document.getElementById('ind-prog-export-scope-note');
+
+  if (classSelect) {
+    const prev = comparisonState.filters.className || 'ALL';
+    const uniqueClasses = comparisonData
+      ? Array.from(new Set(comparisonData.students.map(s => s.currentClass || 'Unassigned')))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+      : [];
+    let optHtml = '<option value="ALL">All classes</option>';
+    uniqueClasses.forEach(c => {
+      optHtml += `<option value="${escapeHtml(c)}" ${c === prev ? 'selected' : ''}>${escapeHtml(c)}</option>`;
+    });
+    classSelect.innerHTML = optHtml;
+    classSelect.value = uniqueClasses.includes(prev) ? prev : 'ALL';
+  }
+
+  if (movementSelect) movementSelect.value = comparisonState.filters.movement || 'ALL';
+  if (senSelect) senSelect.value = comparisonState.filters.sen || 'ALL';
+  if (disSelect) disSelect.value = comparisonState.filters.disadvantaged || 'ALL';
+  if (sortSelect) sortSelect.value = comparisonState.sortBy || 'gain-desc';
+  if (hideNamesCheckbox) hideNamesCheckbox.checked = isNameHidden;
+
+  if (scopeNote) {
+    if (comparisonData) {
+      scopeNote.textContent =
+        `Baseline: ${comparisonData.meta.baselineLabel} → Current: ${comparisonData.meta.currentLabel} · ` +
+        `${comparisonData.meta.matchedCount} matched students (${comparisonData.meta.bothSatCount} sat both)`;
+    } else {
+      scopeNote.textContent =
+        'No Baseline snapshot loaded yet. Upload your Older data (Baseline) snapshot in the Compare snapshots card to enable Individual Student Progress exports.';
+    }
+    scopeNote.style.display = 'block';
+  }
+
+  updateIndividualProgressModalPreview();
+  modal.style.display = 'flex';
+}
+
+async function triggerIndividualProgressExport() {
+  const modal = document.getElementById('export-individual-progress-modal');
+  const errorEl = document.getElementById('export-ind-prog-error-msg');
+  if (errorEl) errorEl.style.display = 'none';
+
+  try {
+    const comparisonData = getActiveComparisonDataForExport();
+    if (!comparisonData) {
+      throw new Error('Upload both your Current data and Older data (Baseline) snapshots first.');
+    }
+
+    const { filters, sortBy, format, hideNames } = readIndividualProgressModalFilters();
+
+    // Keep the Individual Student Progress card filters and sort synchronized
+    comparisonState.filters = { ...filters };
+    comparisonState.sortBy = sortBy;
+    const compClass = document.getElementById('comp-filter-class');
+    const compMove = document.getElementById('comp-filter-movement');
+    const compSen = document.getElementById('comp-filter-sen');
+    const compDis = document.getElementById('comp-filter-disadvantaged');
+    const compSort = document.getElementById('comp-sort-students');
+    if (compClass) compClass.value = filters.className;
+    if (compMove) compMove.value = filters.movement;
+    if (compSen) compSen.value = filters.sen;
+    if (compDis) compDis.value = filters.disadvantaged;
+    if (compSort) compSort.value = sortBy;
+    renderSnapshotComparisonSection(false);
+
+    const { fileName } = await exportIndividualProgressReport(comparisonData, {
+      format,
+      filters,
+      sortBy,
+      hideNames: hideNames || isNameHidden,
+      ukDateToday: formatUKDate(new Date())
+    });
+
+    if (modal) modal.style.display = 'none';
+    showToast(`Individual Progress report saved: ${fileName}`);
+  } catch (err) {
+    console.error('Individual Progress export error:', err);
+    if (errorEl) {
+      errorEl.textContent = `Failed to export Individual Progress report: ${err.message}`;
+      errorEl.style.display = 'block';
+    }
+  }
+}
+
+async function triggerQuickIndividualProgressExcelExport() {
+  try {
+    const comparisonData = getActiveComparisonDataForExport();
+    if (!comparisonData) {
+      showToast('Upload both your Current data and Older data (Baseline) snapshots first.');
+      return;
+    }
+
+    const { fileName } = await exportIndividualProgressReport(comparisonData, {
+      format: 'xlsx',
+      filters: { ...comparisonState.filters },
+      sortBy: comparisonState.sortBy || 'gain-desc',
+      hideNames: isNameHidden,
+      ukDateToday: formatUKDate(new Date())
+    });
+
+    showToast(`Filterable Excel saved: ${fileName}`);
+  } catch (err) {
+    console.error('Individual Progress Excel export error:', err);
+    showToast(`Failed to export Excel workbook: ${err.message}`);
   }
 }
 
@@ -6447,6 +6732,8 @@ export function initApp() {
     btnExportPptx.addEventListener('click', () => {
       const comparisonOption = document.getElementById('pptx-comparison-option');
       if (comparisonOption) comparisonOption.style.display = comparisonSnapshot ? 'flex' : 'none';
+      const indProgOption = document.getElementById('pptx-individual-progress-option');
+      if (indProgOption) indProgOption.style.display = comparisonSnapshot ? 'flex' : 'none';
       const movementOption = document.getElementById('pptx-movement-option');
       if (movementOption) movementOption.style.display = classListsData ? 'flex' : 'none';
       const qlaOptions = document.getElementById('pptx-qla-options');
@@ -6487,6 +6774,112 @@ export function initApp() {
   if (btnCreatePptx) {
     btnCreatePptx.addEventListener('click', triggerPptxExport);
   }
+
+  // 5b. Export RAP (Word) Modal Events
+  const btnExportRap = document.getElementById('btn-export-rap');
+  const exportRapModal = document.getElementById('export-rap-modal');
+  const btnCloseRapModal = document.getElementById('btn-close-rap-modal');
+  const btnCancelExportRap = document.getElementById('btn-cancel-export-rap');
+  const btnCreateRap = document.getElementById('btn-create-rap');
+  const rapCurrentSlotSelect = document.getElementById('rap-opt-current-slot');
+  const rapNextAssessmentInput = document.getElementById('rap-opt-next-assessment');
+  let rapNextAssessmentUserEdited = false;
+
+  if (rapNextAssessmentInput) {
+    rapNextAssessmentInput.addEventListener('input', () => {
+      rapNextAssessmentUserEdited = rapNextAssessmentInput.value.trim().length > 0;
+    });
+  }
+  if (rapCurrentSlotSelect && rapNextAssessmentInput) {
+    rapCurrentSlotSelect.addEventListener('change', () => {
+      if (!rapNextAssessmentUserEdited) {
+        rapNextAssessmentInput.value = getDefaultNextAssessment(rapCurrentSlotSelect.value);
+      }
+    });
+  }
+
+  if (btnExportRap && exportRapModal) {
+    btnExportRap.addEventListener('click', () => {
+      const { baseline, current } = getRapSnapshots();
+      const subjectSelect = document.getElementById('rap-opt-subject');
+      const baselineSlotSelect = document.getElementById('rap-opt-baseline-slot');
+      const currentSlotSelect = document.getElementById('rap-opt-current-slot');
+      const hideNamesCheckbox = document.getElementById('rap-opt-hide-names');
+      const scopeNote = document.getElementById('rap-export-scope-note');
+      const errorEl = document.getElementById('export-rap-error-msg');
+
+      if (errorEl) errorEl.style.display = 'none';
+
+      const subjects = getAvailableSubjects(current?.records || [], baseline?.records || []);
+      if (subjectSelect) {
+        const list = subjects.length > 0 ? subjects : ['All Subjects'];
+        subjectSelect.innerHTML = list
+          .map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`)
+          .join('');
+      }
+
+      const slots = resolveMockSlots(baseline, current);
+      if (baselineSlotSelect) {
+        baselineSlotSelect.disabled = !baseline;
+        if (slots.baselineSlot) baselineSlotSelect.value = slots.baselineSlot;
+      }
+      if (currentSlotSelect && slots.currentSlot) {
+        currentSlotSelect.value = slots.currentSlot;
+      }
+      if (rapNextAssessmentInput && !rapNextAssessmentUserEdited) {
+        rapNextAssessmentInput.value = getDefaultNextAssessment(slots.currentSlot);
+      }
+      if (hideNamesCheckbox) {
+        hideNamesCheckbox.checked = isNameHidden;
+      }
+
+      if (scopeNote) {
+        const currTitle = current?.label || current?.fileName || 'Current data';
+        const baseTitle = baseline ? (baseline.label || baseline.fileName || 'Older data (Baseline)') : null;
+        const currCol = MOCK_SLOT_LABELS[slots.currentSlot] || 'Y11 Mock 1';
+        const baseCol = slots.baselineSlot ? MOCK_SLOT_LABELS[slots.baselineSlot] : '';
+        scopeNote.textContent = baseTitle
+          ? `Baseline (${baseCol}): ${baseTitle} → Current (${currCol}): ${currTitle}${currentQlaData?.papers?.length ? ' · QLA loaded' : ' · No QLA loaded'}`
+          : `Single snapshot (${currCol}): ${currTitle} · Upload an Older data (Baseline) snapshot to include baseline comparisons and differences.`;
+        scopeNote.style.display = 'block';
+      }
+
+      exportRapModal.style.display = 'flex';
+    });
+  }
+
+  const closeRapModal = () => {
+    if (exportRapModal) exportRapModal.style.display = 'none';
+  };
+  if (btnCloseRapModal) btnCloseRapModal.addEventListener('click', closeRapModal);
+  if (btnCancelExportRap) btnCancelExportRap.addEventListener('click', closeRapModal);
+  if (btnCreateRap) btnCreateRap.addEventListener('click', triggerRapExport);
+
+  // 5c. Export Individual Student Progress Modal Events
+  const btnExportIndProg = document.getElementById('btn-export-individual-progress');
+  const btnCardExportIndProg = document.getElementById('btn-card-export-individual-progress');
+  const exportIndProgModal = document.getElementById('export-individual-progress-modal');
+  const btnCloseIndProgModal = document.getElementById('btn-close-ind-prog-modal');
+  const btnCancelExportIndProg = document.getElementById('btn-cancel-export-ind-prog');
+  const btnCreateIndProg = document.getElementById('btn-create-ind-prog');
+
+  if (btnExportIndProg) {
+    btnExportIndProg.addEventListener('click', openIndividualProgressExportModal);
+  }
+  if (btnCardExportIndProg) {
+    btnCardExportIndProg.addEventListener('click', triggerQuickIndividualProgressExcelExport);
+  }
+
+  const closeIndProgModal = () => {
+    if (exportIndProgModal) exportIndProgModal.style.display = 'none';
+  };
+  if (btnCloseIndProgModal) btnCloseIndProgModal.addEventListener('click', closeIndProgModal);
+  if (btnCancelExportIndProg) btnCancelExportIndProg.addEventListener('click', closeIndProgModal);
+  if (btnCreateIndProg) btnCreateIndProg.addEventListener('click', triggerIndividualProgressExport);
+
+  ['ind-prog-opt-class', 'ind-prog-opt-movement', 'ind-prog-opt-sen', 'ind-prog-opt-disadvantaged', 'ind-prog-opt-sort'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', updateIndividualProgressModalPreview);
+  });
 
   // 6. Settings Modal Events (Pattern kept)
   const btnOpenSettings = document.getElementById('btn-open-settings');
@@ -7131,7 +7524,8 @@ function renderSnapshotComparisonSection(rebuildClassSelect = true) {
 
   const { baseline, current } = getComparisonEndpoints();
   const data = computeSnapshotComparison(baseline, current, {
-    activeGrouping: comparisonOrderSwapped ? 'current' : activeGrouping
+    activeGrouping: comparisonOrderSwapped ? 'current' : activeGrouping,
+    qlaPapers: currentQlaData?.papers || null
   });
 
   section.style.display = 'block';
@@ -7150,6 +7544,7 @@ function renderSnapshotComparisonSection(rebuildClassSelect = true) {
       <span class="comparison-meta-chip"><strong>${data.meta.bothSatCount}</strong> sat both assessments</span>
       ${data.meta.absentOneOrBothCount > 0 ? `<span class="comparison-meta-chip"><strong>${data.meta.absentOneOrBothCount}</strong> absent in one or both</span>` : ''}
       ${data.meta.classMovesCount > 0 ? `<span class="comparison-meta-chip"><strong>${data.meta.classMovesCount}</strong> changed class</span>` : ''}
+      ${data.meta.tierChangesCount > 0 ? `<span class="comparison-meta-chip"><strong>${data.meta.tierChangesCount}</strong> changed tier</span>` : ''}
       ${data.meta.baselineOnlyCount > 0 ? `<span class="comparison-meta-chip"><strong>${data.meta.baselineOnlyCount}</strong> baseline only</span>` : ''}
       ${data.meta.currentOnlyCount > 0 ? `<span class="comparison-meta-chip"><strong>${data.meta.currentOnlyCount}</strong> current only</span>` : ''}
     `;
@@ -7410,6 +7805,9 @@ function renderSnapshotComparisonSection(rebuildClassSelect = true) {
           if (st.crossedGrade5 === 'up') notes.push('<span class="comparison-note-tag comparison-note-up">Reached 5+</span>');
           if (st.crossedGrade5 === 'down') notes.push('<span class="comparison-note-tag comparison-note-down">Dropped below 5</span>');
           if (st.crossedGrade7 === 'up') notes.push('<span class="comparison-note-tag comparison-note-up">Reached 7+</span>');
+          if (st.tierChanged && st.baselineTier && st.currentTier) {
+            notes.push(`<span class="comparison-note-tag comparison-note-info">Tier: ${escapeHtml(st.baselineTier[0])} → ${escapeHtml(st.currentTier[0])}</span>`);
+          }
           if (st.classChanged) notes.push('<span class="comparison-note-tag comparison-note-info">Moved class</span>');
           if (!st.bothSat) notes.push('<span class="comparison-note-tag comparison-note-info">Incomplete pair</span>');
 

@@ -104,6 +104,11 @@ export const COLUMN_DEFINITIONS = [
     keywords: ['teaching group', 'class', 'set']
   },
   {
+    key: 'tier',
+    label: 'Tier',
+    keywords: ['entry tier', 'exam tier', 'paper tier', 'gcse tier', 'subject tier', 'tiering', 'tier']
+  },
+  {
     key: 'result',
     label: 'Result',
     keywords: ['result', 'grade']
@@ -287,6 +292,121 @@ export function cleanEAL(val) {
 }
 
 /**
+ * Standardise GCSE Tier (Foundation / Higher) from an explicit tier value
+ * or from clear tier markers in subject/class/result strings (e.g. "Spanish (F)", "5H", "Higher").
+ */
+export function cleanTier(val) {
+  if (val === null || val === undefined) return '';
+  const text = cleanText(val).toLowerCase();
+  if (!text) return '';
+  if (
+    text === 'f' ||
+    text === 'fdn' ||
+    text === 'found' ||
+    text === 'foundation' ||
+    /\bfoundation\b|\bfdn\b/.test(text)
+  ) {
+    return 'Foundation';
+  }
+  if (
+    text === 'h' ||
+    text === 'hgr' ||
+    text === 'high' ||
+    text === 'higher' ||
+    /\bhigher\b|\bhgr\b/.test(text)
+  ) {
+    return 'Higher';
+  }
+  return '';
+}
+
+/**
+ * Detect whether a snapshot subject/class belongs to a UK GCSE tiered subject
+ * (Modern Foreign Languages, Mathematics, Combined/Separate Sciences, Statistics).
+ * Non-tiered subjects (e.g. History, Geography, English, RS) return false.
+ */
+export function isTieredGcseSubject(subject = '', className = '') {
+  const subj = cleanText(subject).toLowerCase();
+  const cls = cleanText(className).toLowerCase();
+  const tieredSubjectRe =
+    /\b(spanish|french|german|mandarin|chinese|arabic|italian|urdu|russian|polish|portuguese|punjabi|bengali|gujarati|japanese|turkish|mfl|modern foreign|maths|mathematics|science|combined science|trilogy|synergy|biology|chemistry|physics|statistics)\b/i;
+  if (subj && tieredSubjectRe.test(subj)) return true;
+  // Also recognise standard UK MFL / Maths / Science timetable codes when subject is blank or abbreviated
+  if (!subj && cls) {
+    if (/(?:^|[\s\/_-])(sp|fr|ge|de|ma|sc|bi|ch|ph)\d+/i.test(cls)) return true;
+  }
+  return false;
+}
+
+export function inferTierFromFields({
+  rawTier = '',
+  subject = '',
+  rawClass = '',
+  rawResult = '',
+  extraValues = []
+} = {}) {
+  const explicit = cleanTier(rawTier);
+  if (explicit) return explicit;
+
+  const subjectText = cleanText(subject);
+  if (
+    /\bfoundation\b|\bfdn\b|\(\s*f\s*\)|\[\s*f\s*\]|[-/:]\s*f\b|\b\d{3,4}f\b|\b1[a-z]{2}\d?f\b|\sf$/i.test(subjectText)
+  ) {
+    return 'Foundation';
+  }
+  if (
+    /\bhigher\b|\bhgr\b|\(\s*h\s*\)|\[\s*h\s*\]|[-/:]\s*h\b|\b\d{3,4}h\b|\b1[a-z]{2}\d?h\b|\sh$/i.test(subjectText)
+  ) {
+    return 'Higher';
+  }
+
+  const classText = cleanText(rawClass);
+  if (/\bfoundation\b|\bfdn\b|\(\s*f\s*\)|\[\s*f\s*\]|\b[a-z]{1,4}\d+\s*f\b/i.test(classText)) {
+    return 'Foundation';
+  }
+  if (/\bhigher\b|\bhgr\b|\(\s*h\s*\)|\[\s*h\s*\]|\b[a-z]{1,4}\d+\s*h\b/i.test(classText)) {
+    return 'Higher';
+  }
+
+  const resText = cleanText(rawResult);
+  if (
+    /^[u0-5]\s*f$/i.test(resText) ||
+    /^[u0-5]\s*\(\s*f\s*\)$/i.test(resText) ||
+    /^f\s*[u0-5]$/i.test(resText) ||
+    /^[u0-5]\s*[-/]\s*f$/i.test(resText) ||
+    /\bfoundation\b|\bfdn\b/i.test(resText)
+  ) {
+    return 'Foundation';
+  }
+  if (
+    /^[u0-9]\s*h$/i.test(resText) ||
+    /^[u0-9]\s*\(\s*h\s*\)$/i.test(resText) ||
+    /^h\s*[u0-9]$/i.test(resText) ||
+    /^[u0-9]\s*[-/]\s*h$/i.test(resText) ||
+    /\bhigher\b|\bhgr\b/i.test(resText)
+  ) {
+    return 'Higher';
+  }
+
+  if (Array.isArray(extraValues)) {
+    for (const extra of extraValues) {
+      const txt = cleanText(extra);
+      if (!txt) continue;
+      const directExtra = cleanTier(txt);
+      if (directExtra) return directExtra;
+      if (/\(\s*f\s*\)|\[\s*f\s*\]|[-/:]\s*f\b|\b\d{3,4}f\b|\b1[a-z]{2}\d?f\b/i.test(txt)) {
+        return 'Foundation';
+      }
+      if (/\(\s*h\s*\)|\[\s*h\s*\]|[-/:]\s*h\b|\b\d{3,4}h\b|\b1[a-z]{2}\d?h\b/i.test(txt)) {
+        return 'Higher';
+      }
+    }
+  }
+
+  return '';
+}
+
+/**
  * CLEANING RULE 7:
  * Class "10/Sp1 (25/26)" displays as "10 Sp1". Keep the full label in a tooltip.
  * Always prefix the year so it never clashes with another year's class names.
@@ -421,6 +541,30 @@ export function parseSnapshotSpreadsheet(rawSheetRows, fileName = '') {
   let notSatCount = 0;
   let missingEstimateCount = 0;
 
+  // Identify any unmatched columns that carry tier / qualification / entry-level codes (e.g. "Qualification", "Entry", "Course", "Paper", "Exam Code")
+  // Never confuse gender (M/F) or prior attainment (H/M/L) columns.
+  const tierCandidateIndices = [];
+  const tierHeaderHintRe = /\b(tier|entry|qual|qualification|course|option|level|exam|paper|spec|code|sub[- ]?subject|component)\b/i;
+  for (const col of unmatchedColumns) {
+    const sampleVals = [];
+    for (let r = headerRowIndex + 1; r < Math.min(rawSheetRows.length, headerRowIndex + 60); r++) {
+      const row = rawSheetRows[r];
+      if (!Array.isArray(row)) continue;
+      const v = cleanText(row[col.index]);
+      if (v) sampleVals.push(v);
+    }
+    if (sampleVals.length === 0) continue;
+    const hasExplicitTierWords = sampleVals.some(v =>
+      /\b(foundation|higher|fdn|hgr)\b|\(\s*[fh]\s*\)|\[\s*[fh]\s*\]|\b\d{3,4}[fh]\b|\b1[a-z]{2}\d?[fh]\b/i.test(v)
+    );
+    const allPureFH = sampleVals.every(v => /^(f|h|fdn|hgr|foundation|higher)$/i.test(v));
+    if (hasExplicitTierWords || (allPureFH && tierHeaderHintRe.test(col.header)) || allPureFH) {
+      // Guard against an unmatched gender or attainment column that only happens to have F or H
+      if (/\b(sex|gender|male|female|ks2|prior|pag|band)\b/i.test(col.header)) continue;
+      tierCandidateIndices.push(col.index);
+    }
+  }
+
   for (let r = headerRowIndex + 1; r < rawSheetRows.length; r++) {
     const row = rawSheetRows[r];
     if (!Array.isArray(row)) continue;
@@ -439,6 +583,7 @@ export function parseSnapshotSpreadsheet(rawSheetRows, fileName = '') {
     const attendance = cleanText(getCell(row, 'attendance'));
     const subject = cleanText(getCell(row, 'subject'));
     const rawClass = getCell(row, 'className');
+    const rawTier = getCell(row, 'tier');
     const rawResult = cleanText(getCell(row, 'result'));
     const rawPoints = cleanText(getCell(row, 'points'));
     const rawEstimate = cleanText(getCell(row, 'estimate'));
@@ -448,6 +593,8 @@ export function parseSnapshotSpreadsheet(rawSheetRows, fileName = '') {
     const rawDisadvantaged = getCell(row, 'disadvantaged');
     const ks2Band = cleanText(getCell(row, 'ks2Band'));
     const scaledScore = cleanText(getCell(row, 'scaledScore'));
+    const extraTierValues = tierCandidateIndices.map(ci => row[ci]);
+    const tier = inferTierFromFields({ rawTier, subject, rawClass, rawResult, extraValues: extraTierValues });
 
     // If surname and first name are both missing and admission number missing, skip empty noise
     if (!surname && !firstName && !admissionNumber) {
@@ -552,6 +699,7 @@ export function parseSnapshotSpreadsheet(rawSheetRows, fileName = '') {
       subject,
       className: displayClass,
       rawClass: classTooltip,
+      tier,
       result,
       displayResult,
       points,

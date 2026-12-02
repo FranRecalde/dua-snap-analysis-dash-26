@@ -499,6 +499,12 @@
           <button type="button" class="btn-primary-action" id="btn-export-pptx" title="Export PowerPoint presentation (.pptx)">
             📊 Export PowerPoint
           </button>
+          <button type="button" class="btn-primary-action" id="btn-export-rap" title="Export Raising Attainment Plan as a Word document (.docx)">
+            📝 Export RAP (Word)
+          </button>
+          <button type="button" class="btn-primary-action" id="btn-export-individual-progress" title="Export Individual Student Progress Report">
+            📈 Individual Progress
+          </button>
           <button type="button" class="btn-secondary-action" id="btn-quick-toggle-hide-names" title="Toggle student name privacy">
             👁️ Hide names: Off
           </button>
@@ -953,9 +959,12 @@
         <!-- Individual Student Progress Table -->
         <div class="table-card-wrapper" style="margin-top: 22px;">
           <div class="table-header-bar comparison-students-header-bar">
-            <div class="table-header-title">
-              Individual Student Progress
+            <div class="table-header-title" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <span>Individual Student Progress</span>
               <span class="comparison-count-pill" id="comparison-students-count-badge">0 students</span>
+              <button type="button" class="btn-secondary-action no-print" id="btn-card-export-individual-progress" style="padding: 4px 10px; font-size: 12px;" title="Export Individual Student Progress to a filterable Excel workbook (.xlsx)">
+                📊 Export to Excel (.xlsx)
+              </button>
             </div>
             <div class="comparison-filters-bar">
               <label class="comparison-filter-item">
@@ -973,6 +982,8 @@
                   <option value="declined">Declined (−)</option>
                   <option value="crossed_5_up">Reached Grade 5+</option>
                   <option value="crossed_5_down">Dropped below Grade 5</option>
+                  <option value="tier_changed">Changed tier</option>
+                  <option value="tier_changed_improved">Changed tier &amp; improved</option>
                   <option value="class_changed">Changed class</option>
                   <option value="incomplete">Absent in one or both</option>
                 </select>
@@ -2220,7 +2231,7 @@
         </div>
         <div class="modal-body" style="max-height: 75vh; overflow-y: auto; padding-right: 8px;">
           <p style="font-size: 13.5px; color: var(--text-secondary); margin-bottom: 10px;">
-            Choose slides to include, then export a native widescreen (16:9) PowerPoint presentation (.pptx).
+            Choose slides to include, then export a 4:3 PowerPoint presentation (.pptx) with RAG colour shading and speaker notes.
           </p>
           <div class="export-scope-note" id="pptx-export-scope-note" style="display: none;"></div>
 
@@ -2244,6 +2255,10 @@
             <label class="pdf-checkbox-label" id="pptx-comparison-option" style="display: none;">
               <input type="checkbox" id="pptx-opt-comparison" checked />
               <span>Snapshot comparison (summary, classes &amp; groups)</span>
+            </label>
+            <label class="pdf-checkbox-label" id="pptx-individual-progress-option" style="display: none;">
+              <input type="checkbox" id="pptx-opt-individualProgress" checked />
+              <span>Individual Progress of Students report (Top 10 per slide, incl. Changed Tier)</span>
             </label>
             <label class="pdf-checkbox-label">
               <input type="checkbox" id="pptx-opt-suggested" checked />
@@ -2301,6 +2316,203 @@
         <div class="modal-footer" style="justify-content: flex-end; gap: 10px;">
           <button type="button" class="btn-secondary-action" id="btn-cancel-export-pptx">Cancel</button>
           <button type="button" class="btn-primary-action" id="btn-create-pptx">Create PowerPoint</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Export RAP (Word) Modal Dialog -->
+    <div class="modal-overlay" id="export-rap-modal" style="display: none;">
+      <div class="modal-dialog" style="max-width: 520px;">
+        <div class="modal-header">
+          <h3>Export RAP (Word)</h3>
+          <button type="button" class="modal-close-btn" id="btn-close-rap-modal" aria-label="Close dialog">&times;</button>
+        </div>
+        <div class="modal-body" style="padding: 16px 20px;">
+          <p style="font-size: 13.5px; color: var(--text-secondary); margin-bottom: 12px;">
+            Generate a Raising Attainment Plan (.docx) directly in your browser using the baseline and current snapshots. No data leaves this browser.
+          </p>
+          <div id="rap-export-scope-note" class="export-scope-note" style="display: none;"></div>
+
+          <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px;">
+            <div>
+              <label for="rap-opt-subject" style="font-size: 12px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                Subject
+              </label>
+              <select id="rap-opt-subject" class="filter-select" style="width: 100%; padding: 7px 10px; font-size: 13.5px;"></select>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+              <div>
+                <label for="rap-opt-baseline-slot" style="font-size: 12px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                  Baseline column
+                </label>
+                <select id="rap-opt-baseline-slot" class="filter-select" style="width: 100%; padding: 7px 10px; font-size: 13px;">
+                  <option value="y10_mock">Y10 Mock</option>
+                  <option value="y11_mock_1">Y11 Mock 1</option>
+                  <option value="y11_mock_2">Y11 Mock 2</option>
+                </select>
+              </div>
+              <div>
+                <label for="rap-opt-current-slot" style="font-size: 12px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                  Current column
+                </label>
+                <select id="rap-opt-current-slot" class="filter-select" style="width: 100%; padding: 7px 10px; font-size: 13px;">
+                  <option value="y10_mock">Y10 Mock</option>
+                  <option value="y11_mock_1">Y11 Mock 1</option>
+                  <option value="y11_mock_2">Y11 Mock 2</option>
+                </select>
+              </div>
+            </div>
+            <div style="border-top: 1px solid var(--border-color); padding-top: 12px;">
+              <div style="font-weight: 700; font-size: 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;">Action Plan Settings</div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <div>
+                  <label for="rap-opt-lead-initials" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                    Lead initials
+                  </label>
+                  <input type="text" id="rap-opt-lead-initials" class="filter-select" value="HOD" placeholder="HOD" style="width: 100%; padding: 6px 10px; font-size: 13px;" />
+                </div>
+                <div>
+                  <label for="rap-opt-other-staff" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                    Other staff initials
+                  </label>
+                  <input type="text" id="rap-opt-other-staff" class="filter-select" value="" placeholder="e.g. JRA, ADI, MAL" style="width: 100%; padding: 6px 10px; font-size: 13px;" />
+                </div>
+                <div>
+                  <label for="rap-opt-start-week" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                    Start week for actions
+                  </label>
+                  <input type="number" id="rap-opt-start-week" class="filter-select" min="1" max="52" value="3" style="width: 100%; padding: 6px 10px; font-size: 13px;" />
+                </div>
+                <div>
+                  <label for="rap-opt-next-assessment" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                    Next assessment name
+                  </label>
+                  <input type="text" id="rap-opt-next-assessment" class="filter-select" value="Mock 2" placeholder="Mock 2" style="width: 100%; padding: 6px 10px; font-size: 13px;" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div style="border-top: 1px solid var(--border-color); padding-top: 12px; margin-bottom: 8px;">
+            <div style="font-weight: 700; font-size: 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;">Anonymisation</div>
+            <label class="pdf-checkbox-label" style="font-weight: 600;">
+              <input type="checkbox" id="rap-opt-hide-names" />
+              <span>Hide student names (initials only)</span>
+            </label>
+          </div>
+
+          <div id="export-rap-error-msg" class="export-modal-error" style="display: none; border-radius: 4px; padding: 8px 12px; margin-top: 12px; font-size: 13px;"></div>
+        </div>
+        <div class="modal-footer" style="justify-content: flex-end; gap: 10px;">
+          <button type="button" class="btn-secondary-action" id="btn-cancel-export-rap">Cancel</button>
+          <button type="button" class="btn-primary-action" id="btn-create-rap">Create RAP (.docx)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Export Individual Student Progress Report Modal Dialog -->
+    <div class="modal-overlay" id="export-individual-progress-modal" style="display: none;">
+      <div class="modal-dialog" style="max-width: 560px;">
+        <div class="modal-header">
+          <h3>Export Individual Student Progress Report</h3>
+          <button type="button" class="modal-close-btn" id="btn-close-ind-prog-modal" aria-label="Close dialog">&times;</button>
+        </div>
+        <div class="modal-body" style="padding: 16px 20px;">
+          <p style="font-size: 13.5px; color: var(--text-secondary); margin-bottom: 10px;">
+            Filter and sort matched students by class, movement, SEN, and disadvantage to export the full Individual Student Progress Report.
+          </p>
+          <div id="ind-prog-export-scope-note" class="export-scope-note" style="display: none;"></div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;">
+            <div>
+              <label for="ind-prog-opt-class" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                Class
+              </label>
+              <select id="ind-prog-opt-class" class="filter-select" style="width: 100%; padding: 6px 10px; font-size: 13px;">
+                <option value="ALL">All classes</option>
+              </select>
+            </div>
+            <div>
+              <label for="ind-prog-opt-movement" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                Movement
+              </label>
+              <select id="ind-prog-opt-movement" class="filter-select" style="width: 100%; padding: 6px 10px; font-size: 13px;">
+                <option value="ALL">All matched</option>
+                <option value="improved">Improved (+)</option>
+                <option value="maintained">Maintained (0)</option>
+                <option value="declined">Declined (−)</option>
+                <option value="crossed_5_up">Reached Grade 5+</option>
+                <option value="crossed_5_down">Dropped below Grade 5</option>
+                <option value="tier_changed">Changed tier</option>
+                <option value="tier_changed_improved">Changed tier &amp; improved</option>
+                <option value="class_changed">Changed class</option>
+                <option value="incomplete">Absent in one or both</option>
+              </select>
+            </div>
+            <div>
+              <label for="ind-prog-opt-sen" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                SEN
+              </label>
+              <select id="ind-prog-opt-sen" class="filter-select" style="width: 100%; padding: 6px 10px; font-size: 13px;">
+                <option value="ALL">All</option>
+                <option value="ALL_SEN">All SEN</option>
+                <option value="SEN Support">SEN Support</option>
+                <option value="EHCP">EHCP</option>
+                <option value="No SEN">No SEN</option>
+              </select>
+            </div>
+            <div>
+              <label for="ind-prog-opt-disadvantaged" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                Disadvantaged
+              </label>
+              <select id="ind-prog-opt-disadvantaged" class="filter-select" style="width: 100%; padding: 6px 10px; font-size: 13px;">
+                <option value="ALL">All</option>
+                <option value="Yes">Disadvantaged</option>
+                <option value="No">Not disadvantaged</option>
+              </select>
+            </div>
+            <div>
+              <label for="ind-prog-opt-sort" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                Sort
+              </label>
+              <select id="ind-prog-opt-sort" class="filter-select" style="width: 100%; padding: 6px 10px; font-size: 13px;">
+                <option value="gain-desc">Biggest gain first</option>
+                <option value="drop-desc">Biggest drop first</option>
+                <option value="current-desc">Highest current grade</option>
+                <option value="class-asc">Class, then surname</option>
+                <option value="surname-asc">Surname A–Z</option>
+              </select>
+            </div>
+            <div>
+              <label for="ind-prog-opt-format" style="font-size: 11.5px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: block; margin-bottom: 4px;">
+                Export format
+              </label>
+              <select id="ind-prog-opt-format" class="filter-select" style="width: 100%; padding: 6px 10px; font-size: 13px;">
+                <option value="xlsx">Excel Workbook (.xlsx — filterable in Excel)</option>
+                <option value="pptx">PowerPoint (.pptx — 4:3 slides, min 12pt)</option>
+                <option value="docx">Word Document (.docx)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="ind-prog-export-preview-count" style="background: var(--bg-subtle, #f3f4f6); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 12px; font-size: 12.5px; color: var(--text-primary); margin-bottom: 12px;">
+            Upload two snapshots to preview matched students.
+          </div>
+
+          <div style="border-top: 1px solid var(--border-color); padding-top: 12px; margin-bottom: 8px;">
+            <div style="font-weight: 700; font-size: 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;">Anonymisation</div>
+            <label class="pdf-checkbox-label" style="font-weight: 600;">
+              <input type="checkbox" id="ind-prog-opt-hide-names" />
+              <span>Hide student names (initials only)</span>
+            </label>
+          </div>
+
+          <div id="export-ind-prog-error-msg" class="export-modal-error" style="display: none; border-radius: 4px; padding: 8px 12px; margin-top: 12px; font-size: 13px;"></div>
+        </div>
+        <div class="modal-footer" style="justify-content: flex-end; gap: 10px;">
+          <button type="button" class="btn-secondary-action" id="btn-cancel-export-ind-prog">Cancel</button>
+          <button type="button" class="btn-primary-action" id="btn-create-ind-prog">Export Individual Progress</button>
         </div>
       </div>
     </div>
