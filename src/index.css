@@ -1,1 +1,370 @@
 @import "tailwindcss";
+
+/* SLT PDF report container is hidden on screen and shown exclusively during SLT PDF printing */
+#slt-pdf-print-root {
+  display: none;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body.slt-printing-pdf #root {
+    display: none !important;
+  }
+
+  body.slt-printing-pdf,
+  html:has(body.slt-printing-pdf) {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.slt-printing-pdf #slt-pdf-print-root {
+    display: block !important;
+    width: 100% !important;
+    font-family: Montserrat, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+    color: #0f172a !important;
+    background: #ffffff !important;
+    font-size: 9.2pt !important;
+    line-height: 1.42 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  #slt-pdf-print-root * {
+    box-sizing: border-box !important;
+    overflow: visible !important;
+  }
+
+  #slt-pdf-print-root .slt-pdf-report {
+    width: 100%;
+  }
+
+  /* Cover page */
+  #slt-pdf-print-root .slt-pdf-cover {
+    min-height: 240mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 14mm 8mm 10mm 8mm;
+    border-top: 8px solid #1e3a24;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  #slt-pdf-print-root .slt-pdf-eyebrow {
+    font-size: 9pt;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    color: #2e6930;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+
+  #slt-pdf-print-root .slt-pdf-cover h1 {
+    font-size: 24pt;
+    font-weight: 800;
+    color: #0f172a;
+    margin: 0 0 8px 0;
+    line-height: 1.15;
+  }
+
+  #slt-pdf-print-root .slt-pdf-sub {
+    font-size: 13pt;
+    font-weight: 600;
+    color: #334155;
+    margin: 0 0 18px 0;
+  }
+
+  #slt-pdf-print-root .slt-pdf-meta-box {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-left: 4px solid #2e6930;
+    border-radius: 6px;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 9pt;
+    color: #1e293b;
+    margin-bottom: 16px;
+  }
+
+  #slt-pdf-print-root .slt-pdf-kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin: 14px 0 18px 0;
+  }
+
+  #slt-pdf-print-root .slt-pdf-kpi-card {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-top: 3px solid #2e6930;
+    border-radius: 5px;
+    padding: 10px 12px;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  #slt-pdf-print-root .slt-pdf-kpi-label {
+    font-size: 7.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #475569;
+  }
+
+  #slt-pdf-print-root .slt-pdf-kpi-val {
+    font-size: 16pt;
+    font-weight: 800;
+    color: #0f172a;
+    margin-top: 4px;
+    line-height: 1.15;
+  }
+
+  #slt-pdf-print-root .slt-pdf-kpi-sub {
+    font-size: 7.8pt;
+    color: #475569;
+    margin-top: 4px;
+  }
+
+  #slt-pdf-print-root .slt-pdf-toc {
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 12px 16px;
+    background: #ffffff;
+  }
+
+  #slt-pdf-print-root .slt-pdf-toc h3 {
+    font-size: 9.5pt;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #1e3a24;
+    margin: 0 0 8px 0;
+    border-bottom: 1px solid #e2e8f0;
+    padding-bottom: 4px;
+  }
+
+  #slt-pdf-print-root .slt-pdf-toc ol {
+    margin: 0;
+    padding-left: 18px;
+    columns: 2;
+    column-gap: 20px;
+    font-size: 8.6pt;
+    color: #1e293b;
+  }
+
+  #slt-pdf-print-root .slt-pdf-toc li {
+    margin-bottom: 4px;
+    font-weight: 600;
+  }
+
+  #slt-pdf-print-root .slt-pdf-footer-note {
+    margin-top: 20px;
+    padding-top: 8px;
+    border-top: 1px solid #cbd5e1;
+    display: flex;
+    justify-content: space-between;
+    font-size: 8pt;
+    color: #64748b;
+  }
+
+  /* Sections */
+  #slt-pdf-print-root .slt-pdf-section {
+    page-break-inside: auto;
+    page-break-before: always;
+    break-before: page;
+    margin-bottom: 14px;
+  }
+
+  #slt-pdf-print-root .slt-pdf-section.slt-pdf-first-section {
+    page-break-before: auto;
+    break-before: auto;
+  }
+
+  #slt-pdf-print-root .slt-pdf-section h2 {
+    font-size: 13.5pt;
+    font-weight: 800;
+    color: #1e3a24;
+    border-bottom: 2px solid #2e6930;
+    padding-bottom: 4px;
+    margin: 0 0 10px 0;
+    page-break-after: avoid;
+    break-after: avoid;
+  }
+
+  #slt-pdf-print-root .slt-pdf-section h3 {
+    font-size: 10pt;
+    font-weight: 700;
+    color: #0f172a;
+    margin: 12px 0 6px 0;
+    page-break-after: avoid;
+    break-after: avoid;
+  }
+
+  #slt-pdf-print-root .slt-pdf-narrative {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-left: 3.5px solid #2e6930;
+    border-radius: 5px;
+    padding: 9px 12px;
+    margin: 0 0 10px 0;
+    font-size: 8.8pt;
+    color: #1e293b;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  #slt-pdf-print-root .slt-pdf-narrative p {
+    margin: 0 0 5px 0;
+  }
+
+  #slt-pdf-print-root .slt-pdf-narrative p:last-child {
+    margin-bottom: 0;
+  }
+
+  #slt-pdf-print-root .slt-pdf-callout-amber {
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    border-left: 3.5px solid #d97706;
+    border-radius: 5px;
+    padding: 8px 12px;
+    margin: 8px 0 10px 0;
+    font-size: 8.4pt;
+    color: #78350f;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  #slt-pdf-print-root .slt-pdf-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 6px 0 12px 0;
+    font-size: 8pt;
+    font-variant-numeric: tabular-nums;
+  }
+
+  #slt-pdf-print-root .slt-pdf-compact {
+    font-size: 7.3pt;
+  }
+
+  #slt-pdf-print-root .slt-pdf-table thead {
+    display: table-header-group;
+  }
+
+  #slt-pdf-print-root .slt-pdf-table tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  #slt-pdf-print-root .slt-pdf-table th {
+    background: #1e3a24;
+    color: #ffffff;
+    text-align: left;
+    padding: 4.5px 5.5px;
+    font-weight: 700;
+    border: 1px solid #1e3a24;
+  }
+
+  #slt-pdf-print-root .slt-pdf-table td {
+    border: 1px solid #e2e8f0;
+    padding: 3.8px 5.5px;
+    vertical-align: top;
+    color: #0f172a;
+  }
+
+  #slt-pdf-print-root .slt-pdf-table tr:nth-child(even) td {
+    background: #f8fafc;
+  }
+
+  #slt-pdf-print-root .slt-num {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  #slt-pdf-print-root .slt-ctr {
+    text-align: center;
+  }
+
+  #slt-pdf-print-root .slt-pdf-two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-top: 8px;
+  }
+
+  #slt-pdf-print-root .slt-pdf-panel {
+    border: 1px solid #e2e8f0;
+    border-radius: 5px;
+    padding: 10px 12px;
+    background: #ffffff;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  #slt-pdf-print-root .slt-pdf-panel-green {
+    border-top: 3px solid #2e6930;
+  }
+
+  #slt-pdf-print-root .slt-pdf-panel-red {
+    border-top: 3px solid #b91c1c;
+  }
+
+  #slt-pdf-print-root ul,
+  #slt-pdf-print-root ol {
+    margin: 4px 0;
+    padding-left: 16px;
+    font-size: 8.4pt;
+  }
+
+  #slt-pdf-print-root li {
+    margin-bottom: 4px;
+  }
+
+  #slt-pdf-print-root .slt-pdf-chart-wrap {
+    margin: 8px 0 12px 0;
+    padding: 6px;
+    border: 1px solid #e2e8f0;
+    border-radius: 5px;
+    background: #ffffff;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  #slt-pdf-print-root .slt-pdf-chart-wrap svg {
+    width: 100%;
+    height: auto;
+    max-height: 310px;
+    display: block;
+  }
+
+  #slt-pdf-print-root .slt-rag-green {
+    background: #dcfce7 !important;
+    color: #166534 !important;
+    font-weight: 700;
+  }
+
+  #slt-pdf-print-root .slt-rag-red {
+    background: #fee2e2 !important;
+    color: #991b1b !important;
+    font-weight: 700;
+  }
+
+  #slt-pdf-print-root .slt-rag-amber {
+    background: #fef3c7 !important;
+    color: #92400e !important;
+    font-weight: 700;
+  }
+
+  #slt-pdf-print-root .slt-muted {
+    color: #64748b;
+    font-size: 7.8pt;
+  }
+}

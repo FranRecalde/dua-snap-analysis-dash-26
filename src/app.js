@@ -393,6 +393,10 @@ function checkAuth() {
     if (trustBar) trustBar.style.display = 'none';
     if (appRoot) appRoot.style.display = 'none';
   }
+
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('csd-auth-change', { detail: { authenticated: isAuth } }));
+  }
 }
 
 async function handleLoginSubmit(e) {
