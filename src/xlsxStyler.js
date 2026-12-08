@@ -137,11 +137,12 @@ function buildStyledStylesXml() {
 
 function gradeRagStyle(gradeText, zebra) {
   const txt = String(gradeText ?? '').trim().toUpperCase();
-  if (!txt || txt === 'NOT SAT' || txt === '—' || txt === 'N/A') {
+  if (!txt || txt === 'NOT SAT' || txt === '—' || txt === 'N/A' || txt === 'X') {
     return zebra ? STYLE.MUTED_CENTER_ZEBRA : STYLE.MUTED_CENTER_WHITE;
   }
   if (txt === 'U') return STYLE.RAG_RED_CENTER;
-  const num = parseFloat(txt);
+  const doubleMatch = txt.match(/^([1-9])\s*[-–—]\s*([1-9])$/);
+  const num = doubleMatch ? (Number(doubleMatch[1]) + Number(doubleMatch[2])) / 2 : parseFloat(txt);
   if (Number.isNaN(num)) return zebra ? STYLE.BODY_CENTER_ZEBRA : STYLE.BODY_CENTER_WHITE;
   if (num >= 5) return STYLE.RAG_GREEN_CENTER;
   if (num >= 4) return STYLE.RAG_AMBER_CENTER;

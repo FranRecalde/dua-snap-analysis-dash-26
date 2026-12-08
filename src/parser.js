@@ -24,6 +24,50 @@ export function normaliseHeader(str) {
 }
 
 /**
+ * Recover Combined Science double grades (e.g. "4-3", "5-4", "6-6") if a spreadsheet
+ * library or Excel auto-converted the hyphenated grade into a Date object, date string,
+ * or Excel serial date number (e.g. 36984 for 3-Apr / 4-3).
+ */
+export function normaliseRawResultCell(rawVal, rawPoints = '') {
+  if (rawVal === null || rawVal === undefined) return '';
+
+  const pointsNum = rawPoints !== '' && rawPoints !== null && rawPoints !== undefined
+    ? parseFloat(String(rawPoints).trim())
+    : NaN;
+  const hasDoubleGradePoints =
+    !Number.isNaN(pointsNum) &&
+    pointsNum >= 1 &&
+    pointsNum <= 9 &&
+    Math.abs(pointsNum * 2 - Math.round(pointsNum * 2)) < 1e-6;
+
+  if (rawVal instanceof Date && !Number.isNaN(rawVal.getTime())) {
+    if (hasDoubleGradePoints) {
+      return `${Math.ceil(pointsNum)}-${Math.floor(pointsNum)}`;
+    }
+    const m = rawVal.getUTCMonth() + 1;
+    const d = rawVal.getUTCDate();
+    if (m >= 1 && m <= 9 && d >= 1 && d <= 9 && Math.abs(m - d) <= 1) {
+      return `${Math.max(m, d)}-${Math.min(m, d)}`;
+    }
+    return cleanText(rawVal);
+  }
+
+  const text = cleanText(rawVal);
+  if (!text) return '';
+
+  const looksLikeCorruptedDate =
+    /GMT[+-]\d{4}|00:00:00|^\d{4}-\d{2}-\d{2}T/i.test(text) ||
+    /^(?:\d{1,2}[-/ ](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[-/ ]\d{1,2})/i.test(text) ||
+    (/^\d{5}(?:\.\d+)?$/.test(text) && Number(text) >= 30000);
+
+  if (looksLikeCorruptedDate && hasDoubleGradePoints) {
+    return `${Math.ceil(pointsNum)}-${Math.floor(pointsNum)}`;
+  }
+
+  return text;
+}
+
+/**
  * Column definitions and keywords matching rule
  * MATCH COLUMNS BY KEYWORD, NOT POSITION (case insensitive, trimmed)
  */
@@ -584,8 +628,8 @@ export function parseSnapshotSpreadsheet(rawSheetRows, fileName = '') {
     const subject = cleanText(getCell(row, 'subject'));
     const rawClass = getCell(row, 'className');
     const rawTier = getCell(row, 'tier');
-    const rawResult = cleanText(getCell(row, 'result'));
     const rawPoints = cleanText(getCell(row, 'points'));
+    const rawResult = normaliseRawResultCell(getCell(row, 'result'), rawPoints);
     const rawEstimate = cleanText(getCell(row, 'estimate'));
     const rawProgress = cleanText(getCell(row, 'progress'));
     const rawAttainment = getCell(row, 'attainmentLevel');
@@ -640,8 +684,13 @@ export function parseSnapshotSpreadsheet(rawSheetRows, fileName = '') {
         const p = parseFloat(rawPoints);
         points = isNaN(p) ? null : p;
       } else {
-        const rNum = parseFloat(rawResult);
-        points = isNaN(rNum) ? null : rNum;
+        const doubleMatch = rawResult.match(/^([1-9])\s*-\s*([1-9])$/);
+        if (doubleMatch) {
+          points = (Number(doubleMatch[1]) + Number(doubleMatch[2])) / 2;
+        } else {
+          const rNum = parseFloat(rawResult);
+          points = isNaN(rNum) ? null : rNum;
+        }
       }
     }
 

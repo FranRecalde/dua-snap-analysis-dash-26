@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Packer } from 'docx';
 import JSZip from 'jszip';
+import * as XLSX from 'xlsx';
 import { parseSnapshotSpreadsheet } from '../src/parser.js';
 import { computeSnapshotComparison } from '../src/snapshotComparison.js';
 import { buildPowerPointPresentation } from '../src/pptxExport.js';
@@ -800,5 +801,54 @@ describe('Individual Student Progress exports, 4:3 PPTX, RAG shading, Changed Ti
     const sheet2Xml = await zip.file('xl/worksheets/sheet2.xml').async('string');
     expect(sheet2Xml).toContain('ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"');
     expect(sheet2Xml).toContain('<c r="A1" s="17"');
+  });
+
+  it('exports Combined Science double grades (4-3, 5-4, 5-5, 6-5) as literal strings with accurate double-grade RAG shading in Excel', async () => {
+    const baseCsv = [
+      'Last Name,First Name,Admission Number,Year Group,Tutor Group,Sex,Att. %,Disadvantaged,SEN Status,KS2 PAG Band,Ave Scaled Score,KS2 Fine Score,Attainment Level,Subject,Class,Result,Points,Estimate,Progress',
+      'Patel,Rohan,SC201,10,10A,M,96%,No,N,Middle,103,4.5,M,Science,10 Sc2,4-3,3.50,4.50,-1.00',
+      'Bennett,Freya,SC202,10,10A,F,94%,Yes,K,Middle,104,4.8,M,Science,10 Sc1,5-4,4.50,4.80,-0.30'
+    ].join('\n');
+
+    const currCsv = [
+      'Last Name,First Name,Admission Number,Year Group,Tutor Group,Sex,Att. %,Disadvantaged,SEN Status,KS2 PAG Band,Ave Scaled Score,KS2 Fine Score,Attainment Level,Subject,Class,Result,Points,Estimate,Progress',
+      'Patel,Rohan,SC201,11,11A,M,96%,No,N,Middle,103,4.5,M,Science,11 A Sc2,5-5,5.00,4.50,0.50',
+      'Bennett,Freya,SC202,11,11A,F,94%,Yes,K,Middle,104,4.8,M,Science,11 A Sc1,5-4,4.50,4.80,-0.30'
+    ].join('\n');
+
+    const readCsvRows = text => {
+      const wb = XLSX.read(Buffer.from(text, 'utf8'), { type: 'array', raw: true });
+      return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
+    };
+
+    const baseParsed = parseSnapshotSpreadsheet(readCsvRows(baseCsv), 'Snapshot - Y10 Mocks Science.csv');
+    const currParsed = parseSnapshotSpreadsheet(readCsvRows(currCsv), 'Snapshot - Y11 Mock 1 Science.csv');
+
+    const comp = computeSnapshotComparison(
+      { label: 'Y10 Mocks Science', fileName: 'base.csv', records: baseParsed.records },
+      { label: 'Y11 Mock 1 Science', fileName: 'curr.csv', records: currParsed.records }
+    );
+
+    const reportData = buildIndividualProgressReportData(comp, {
+      filters: { className: 'ALL', movement: 'ALL', sen: 'ALL', disadvantaged: 'ALL' },
+      sortBy: 'gain-desc',
+      hideNames: false,
+      ukDateToday: '2 December 2026'
+    });
+
+    const styledBuf = await buildStyledIndividualProgressExcelBuffer(reportData, 'nodebuffer');
+    const zip = await JSZip.loadAsync(styledBuf);
+    const sheet1Xml = await zip.file('xl/worksheets/sheet1.xml').async('string');
+
+    // Never emit JS Date strings / timestamps in grade cells
+    expect(sheet1Xml).not.toMatch(/GMT|00:00|British Summer Time|Greenwich Mean Time/i);
+
+    // Row 2 is Patel, Rohan (+1.5 gain): Baseline "4-3" (3.5 -> Red s="10"), Current "5-5" (5.0 -> Green s="8")
+    expect(sheet1Xml).toContain('<c r="J2" s="10" t="str"><v>4-3</v></c>');
+    expect(sheet1Xml).toContain('<c r="K2" s="8" t="str"><v>5-5</v></c>');
+
+    // Row 3 is Bennett, Freya (0.0 gain): Baseline "5-4" (4.5 -> Amber s="9"), Current "5-4" (4.5 -> Amber s="9")
+    expect(sheet1Xml).toContain('<c r="J3" s="9" t="str"><v>5-4</v></c>');
+    expect(sheet1Xml).toContain('<c r="K3" s="9" t="str"><v>5-4</v></c>');
   });
 });

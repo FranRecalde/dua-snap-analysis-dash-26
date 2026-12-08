@@ -2845,7 +2845,7 @@ async function handleClassListFiles(files) {
 
     for (const file of files) {
       const buffer = await file.arrayBuffer();
-      const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+      const workbook = XLSX.read(buffer, { type: 'array', raw: true });
       const firstSheetName = workbook.SheetNames[0];
       const sheet = workbook.Sheets[firstSheetName];
       const rawMatrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
@@ -5711,7 +5711,7 @@ async function processFile(file) {
     isDiagnosticsCollapsed = false;
 
     const buffer = await file.arrayBuffer();
-    const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+    const workbook = XLSX.read(buffer, { type: 'array', raw: true });
     const firstSheetName = workbook.SheetNames[0];
     const sheet = workbook.Sheets[firstSheetName];
     // Ingest as 2D array of rows to scan for title and header row
@@ -7476,7 +7476,7 @@ async function processComparisonFile(file) {
 
   try {
     const buffer = await file.arrayBuffer();
-    const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+    const workbook = XLSX.read(buffer, { type: 'array', raw: true });
     const firstSheetName = workbook.SheetNames[0];
     const sheet = workbook.Sheets[firstSheetName];
     const rawMatrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });

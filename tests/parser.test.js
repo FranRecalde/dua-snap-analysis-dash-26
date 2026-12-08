@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import * as XLSX from 'xlsx';
 import {
   cleanText,
+  normaliseRawResultCell,
   matchColumn,
   detectHeaderRow,
   cleanAttainmentLevel,
@@ -304,6 +308,69 @@ describe('Class Snapshot Parser & Data Cleaner', () => {
 
       expect(diag.unmatchedColumns.length).toBe(1);
       expect(diag.unmatchedColumns[0].header).toBe('Custom Unmatched Col');
+    });
+  });
+
+  describe('Combined Science double grades (hyphenated CSV values & Excel date corruption)', () => {
+    it('preserves hyphenated Combined Science grades from CSV when read with raw: true', () => {
+      const csvText = [
+        'Last Name,First Name,Admission Number,Year Group,Class,Subject,Result,Points,Estimate,Progress',
+        'Patel,Rohan,SC101,11,11 A Sc1,Science,4-3,3.50,4.20,-0.70',
+        'Bennett,Freya,SC102,11,11 A Sc1,Science,5-4,4.50,4.40,0.10',
+        'Okafor,Daniel,SC103,11,11 A Sc1,Science,6-6,6.00,5.50,0.50',
+        'Walsh,Mila,SC104,11,11 A Sc2,Science,2-1,,3.00,-1.50',
+        'Ahmed,Zain,SC105,11,11 A Sc2,Science,U,0.00,3.20,-3.20',
+        'Turner,Grace,SC106,11,11 A Sc2,Science,8-8,8.00,7.40,0.60'
+      ].join('\n');
+
+      const wb = XLSX.read(Buffer.from(csvText, 'utf8'), { type: 'array', raw: true });
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
+      const parsed = parseSnapshotSpreadsheet(rows, 'Snapshot - Y11 Mock 1 Science.csv');
+
+      const byAdm = Object.fromEntries(parsed.records.map(r => [r.admissionNumber, r]));
+      expect(byAdm.SC101.result).toBe('4-3');
+      expect(byAdm.SC101.points).toBe(3.5);
+      expect(byAdm.SC102.result).toBe('5-4');
+      expect(byAdm.SC102.points).toBe(4.5);
+      expect(byAdm.SC103.result).toBe('6-6');
+      expect(byAdm.SC103.points).toBe(6);
+      expect(byAdm.SC104.result).toBe('2-1');
+      expect(byAdm.SC104.points).toBe(1.5);
+      expect(byAdm.SC105.result).toBe('U');
+      expect(byAdm.SC105.points).toBe(0);
+      expect(byAdm.SC106.result).toBe('8-8');
+      expect(byAdm.SC106.points).toBe(8);
+
+      for (const rec of parsed.records) {
+        expect(rec.result).not.toMatch(/GMT|00:00/i);
+      }
+    });
+
+    it('recovers Combined Science double grades if a workbook already converted them into Dates or Excel date serials', () => {
+      expect(normaliseRawResultCell(new Date('2001-04-03T00:00:00.000Z'), '3.50')).toBe('4-3');
+      expect(normaliseRawResultCell('Tue Apr 03 2001 00:00:00 GMT+0100 (British Summer Time)', '3.50')).toBe('4-3');
+      expect(normaliseRawResultCell('04-May', '4.50')).toBe('5-4');
+      expect(normaliseRawResultCell('6-Jun', '6.00')).toBe('6-6');
+      expect(normaliseRawResultCell(36984, '3.50')).toBe('4-3');
+      expect(normaliseRawResultCell(new Date('2001-02-02T00:00:00.000Z'), '2.00')).toBe('2-2');
+      // Normal grades remain unchanged
+      expect(normaliseRawResultCell('5-4', '4.50')).toBe('5-4');
+      expect(normaliseRawResultCell('7', '7.00')).toBe('7');
+      expect(normaliseRawResultCell('U', '0')).toBe('U');
+      expect(normaliseRawResultCell('X', '')).toBe('X');
+    });
+
+    it('uses raw: true (not cellDates: true) for snapshot and class-list XLSX.read calls in src/app.js', () => {
+      const appSrc = readFileSync(resolve(process.cwd(), 'src/app.js'), 'utf-8');
+      const rawMatches = appSrc.match(/XLSX\.read\(buffer,\s*\{\s*type:\s*'array',\s*raw:\s*true\s*\}\)/g) || [];
+      expect(rawMatches).toHaveLength(3);
+      for (const fnName of ['handleClassListFiles', 'processFile', 'processComparisonFile']) {
+        const fnStart = appSrc.indexOf(`function ${fnName}`);
+        expect(fnStart).toBeGreaterThan(-1);
+        const fnSlice = appSrc.slice(fnStart, fnStart + 2000);
+        expect(fnSlice).toContain("XLSX.read(buffer, { type: 'array', raw: true })");
+        expect(fnSlice).not.toContain('cellDates: true');
+      }
     });
   });
 });
